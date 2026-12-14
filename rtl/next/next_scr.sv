@@ -96,6 +96,8 @@ assign softint2   = scr2_0[1];
 // MC68HC68T1 RTC and NVRAM
 //----------------------------------------------------------------------------
 
+// Store the 32-byte battery-backed NVRAM image in a single-port M10K instead
+// of 256 flip-flops plus 32:1 byte-read and 15-port checksum mux trees.
 (* ramstyle = "M10K" *) reg [7:0] nvram [0:31];
 reg  [7:0] nvram_q;
 reg  [7:0] rtc_addr;
