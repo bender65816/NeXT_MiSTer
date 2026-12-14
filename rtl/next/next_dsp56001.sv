@@ -306,38 +306,40 @@ function automatic [15:0] agu_step;
 	input [15:0] rn;
 	input [15:0] delta;
 	input [15:0] mn;
-	reg [15:0] lsb_d, bmask, lob, hib, mod_sz, abs_d;
+	reg [15:0] neg_d, lsb_d, bmask, lob, hib, abs_d, add_a, add_b, wrap_sum;
 	reg signed [17:0] sum_s;
+	reg        is_brev, wrap_hi, wrap_lo;
 	integer k;
 	begin
-		if (mn == 16'hFFFF) begin
-			agu_step = rn + delta;
-		end
-		else if (mn == 16'h0000) begin
-			lsb_d = delta & (16'd0 - delta);
-			agu_step = bitrev16(bitrev16(rn) + bitrev16(lsb_d));
-		end
+		neg_d   = 16'd0 - delta;
+		is_brev = (mn == 16'h0000);
+		lsb_d   = delta & neg_d;
+		add_a   = is_brev ? bitrev16(rn)    : rn;
+		add_b   = is_brev ? bitrev16(lsb_d) : delta;
+		sum_s   = $signed({2'b00, add_a}) + $signed({{2{add_b[15] & ~is_brev}}, add_b});
+
+		bmask = mn;
+		for (k = 14; k >= 0; k = k - 1)
+			bmask[k] = bmask[k] | bmask[k + 1];
+		lob      = rn & ~bmask;
+		hib      = lob | mn;
+		abs_d    = delta[15] ? neg_d : delta;
+		wrap_hi  = (sum_s > $signed({2'b00, hib}));
+		wrap_lo  = (sum_s < $signed({2'b00, lob}));
+		wrap_sum = sum_s[15:0] + (wrap_hi ? ~mn : mn) + {15'd0, ~wrap_hi};
+
+		if (mn == 16'hFFFF)
+			agu_step = sum_s[15:0];
+		else if (is_brev)
+			agu_step = bitrev16(sum_s[15:0]);
 		else if (!mn[15]) begin
-			bmask = mn;
-			for (k = 14; k >= 0; k = k - 1)
-				bmask[k] = bmask[k] | bmask[k + 1];
-			lob    = rn & ~bmask;
-			hib    = lob | mn;
-			mod_sz = mn + 16'd1;
-			abs_d  = delta[15] ? (16'd0 - delta) : delta;
-			sum_s  = $signed({2'b00, rn}) + $signed({{2{delta[15]}}, delta});
-			if ((abs_d & bmask) == 16'd0)
-				agu_step = rn + delta;
-			else if (sum_s > $signed({2'b00, hib}))
-				agu_step = sum_s[15:0] - mod_sz;
-			else if (sum_s < $signed({2'b00, lob}))
-				agu_step = sum_s[15:0] + mod_sz;
-			else
+			if ((abs_d & bmask) == 16'd0 || (!wrap_hi && !wrap_lo))
 				agu_step = sum_s[15:0];
+			else
+				agu_step = wrap_sum;
 		end
-		else begin
+		else
 			agu_step = rn;
-		end
 	end
 endfunction
 
@@ -413,24 +415,26 @@ endfunction
 function automatic [56:0] rnd56_fn;
 	input [55:0] v;
 	input  [1:0] sc;
-	reg [55:0] rc, s;
-	reg        ovf;
+	reg [33:0] rc_hi, s_hi;
+	reg [55:0] s;
+	reg        ovf, low22_z;
 	begin
-		rc = (sc == 2'b01) ? 56'h00_000001_000000 :
-		     (sc == 2'b10) ? 56'h00_000000_400000 :
-		                     56'h00_000000_800000;
-		s   = v + rc;
-		ovf = (~v[55] & s[55]);
+		rc_hi   = (sc == 2'b01) ? 34'd4 :
+		          (sc == 2'b10) ? 34'd1 : 34'd2;
+		s_hi    = v[55:22] + rc_hi;
+		s       = {s_hi, v[21:0]};
+		ovf     = (~v[55] & s[55]);
+		low22_z = (v[21:0] == 22'd0);
 		if (sc == 2'b01) begin
-			if (s[24:0] == 25'd0) s[25] = 1'b0;
+			if (low22_z && s[24:22] == 3'd0) s[25] = 1'b0;
 			s[24:0] = 25'd0;
 		end
 		else if (sc == 2'b10) begin
-			if (s[22:0] == 23'd0) s[23] = 1'b0;
+			if (low22_z && !s[22]) s[23] = 1'b0;
 			s[22:0] = 23'd0;
 		end
 		else begin
-			if (s[23:0] == 24'd0) s[24] = 1'b0;
+			if (low22_z && s[23:22] == 2'd0) s[24] = 1'b0;
 			s[23:0] = 24'd0;
 		end
 		rnd56_fn = {ovf, s};
@@ -466,10 +470,8 @@ reg [23:0] wb2_data;
 
 // Registered inputs to Cyclone V 27x27 hardware DSP multiplier
 reg signed [23:0] mul_a, mul_b;
-reg               mul_neg;
-wire signed [47:0] prod48     = mul_a * mul_b;
-wire signed [55:0] prod56_pos = {{7{prod48[47]}}, prod48, 1'b0};
-wire        [55:0] prod56     = mul_neg ? (56'd0 - prod56_pos) : prod56_pos;
+wire signed [47:0] prod48 = mul_a * mul_b;
+wire        [55:0] prod56 = {{7{prod48[47]}}, prod48, 1'b0};
 
 // Live P-space read mux (valid in C_DECODE after C_FETCH, in C_EXT after C_DECODE,
 // and in C_EXEC after P-data read)
@@ -743,6 +745,7 @@ function automatic [73:0] exec_alu;
 		else if (op[7]) begin
 			// MPY / MPYR / MAC / MACR
 			wr_d    = 1'b1;
+			is_sub  = op[2];
 			op_a    = op[1] ? d_in : 56'd0;
 			op_b    = mac_p;
 			use_add = 1'b1;
@@ -1162,50 +1165,51 @@ always @(*) begin : pre_decode
 end
 
 //----------------------------------------------------------------------------
-// M10K Address & Write Muxes (single synchronous port per RAM)
+// M10K Address & Write Muxes (single shared write bus across P/X/Y/Ext RAMs)
 //----------------------------------------------------------------------------
-reg        wr_p_en, wr_x_en, wr_y_en;
-reg [15:0] wr_p_addr, wr_x_addr, wr_y_addr;
-reg [23:0] wr_p_data, wr_x_data, wr_y_data;
+reg        wr_p_en, wr_x_en, wr_y_en, wr_wb2_en;
+reg [15:0] exec_waddr, wb2_y_addr;
+reg [23:0] exec_wdata, wb2_y_data;
+
+wire [15:0] wr_addr = (cstate == C_WB2) ? wb2_addr : exec_waddr;
+wire [23:0] wr_data = (cstate == C_WB2) ? wb2_data : exec_wdata;
 
 wire [23:0] ext_w      = p_read_mux(pc + 16'd1);
 wire [15:0] ext_x_addr = ea1_is_abs ? ext_w[15:0] : rd_x_addr;
 wire [15:0] ext_y_addr = ea1_is_abs ? ext_w[15:0] : rd_y_addr;
 wire [15:0] ext_p_addr = ea1_is_abs ? ext_w[15:0] : rd_p_addr;
 
-assign p_ram_we    = (cstate == C_EXEC) && wr_p_en && (wr_p_addr < 16'h0200);
-assign p_ram_wdata = wr_p_data;
+assign p_ram_we    = (cstate == C_EXEC) && wr_p_en && (exec_waddr < 16'h0200);
+assign p_ram_wdata = wr_data;
 assign p_ram_addr  = (cstate == C_FETCH)  ? pc[8:0] :
                      (cstate == C_DECODE) ? (dec_need_ext ? (pc[8:0] + 9'd1) : dec_p_addr[8:0]) :
                      (cstate == C_EXT)    ? ext_p_addr[8:0] :
-                                            wr_p_addr[8:0];
+                                            wr_addr[8:0];
 
-assign x_ram_we    = (cstate == C_EXEC) && wr_x_en && (wr_x_addr < 16'h0100);
-assign x_ram_wdata = wr_x_data;
+assign x_ram_we    = (cstate == C_EXEC) && wr_x_en && (exec_waddr < 16'h0100);
+assign x_ram_wdata = wr_data;
 assign x_ram_addr  = (cstate == C_DECODE) ? dec_x_addr[7:0] :
                      (cstate == C_EXT)    ? ext_x_addr[7:0] :
                      (cstate == C_AGU2 || cstate == C_MEM2) ? rd_x_addr[7:0] :
-                                            wr_x_addr[7:0];
+                                            wr_addr[7:0];
 
-assign y_ram_we    = (cstate == C_EXEC) && wr_y_en && (wr_y_addr < 16'h0100);
-assign y_ram_wdata = wr_y_data;
+assign y_ram_we    = (((cstate == C_EXEC) && wr_y_en) || (cstate == C_WB2)) && (wr_addr < 16'h0100);
+assign y_ram_wdata = wr_data;
 assign y_ram_addr  = (cstate == C_DECODE) ? dec_y_addr[7:0]   :
                      (cstate == C_AGU2)   ? dec_ea1_eff[7:0]  :
                      (cstate == C_EXT)    ? ext_y_addr[7:0]   :
                      (cstate == C_MEM2)   ? rd_y_addr[7:0]    :
-                                            wr_y_addr[7:0];
+                                            wr_addr[7:0];
 
-wire wr_p_is_ext = wr_p_en && (wr_p_addr >= 16'h0200);
-wire wr_x_is_ext = wr_x_en && is_ext_xy(wr_x_addr);
-wire wr_y_is_ext = wr_y_en && is_ext_xy(wr_y_addr);
+wire wr_p_is_ext = wr_p_en && (exec_waddr >= 16'h0200);
+wire wr_x_is_ext = wr_x_en && is_ext_xy(exec_waddr);
+wire wr_y_is_ext = wr_y_en && is_ext_xy(exec_waddr);
 
 assign ext_ram_we = ext_mem_en && (
 	((cstate == C_EXEC) && (wr_p_is_ext || wr_x_is_ext || wr_y_is_ext)) ||
-	(cstate == C_WB2)
+	((cstate == C_WB2)  && is_ext_xy(wb2_addr))
 );
-assign ext_ram_wdata = (cstate == C_WB2) ? wb2_data :
-                       wr_p_is_ext       ? wr_p_data :
-                       wr_x_is_ext       ? wr_x_data : wr_y_data;
+assign ext_ram_wdata = wr_data;
 
 reg [EXT_AW-1:0] ext_addr_mux;
 always @(*) begin
@@ -1237,11 +1241,11 @@ always @(*) begin
 		ext_addr_mux = ext_map(SPACE_Y, wb2_addr);
 	else begin
 		if (wr_p_is_ext)
-			ext_addr_mux = ext_map(SPACE_P, wr_p_addr);
+			ext_addr_mux = ext_map(SPACE_P, exec_waddr);
 		else if (wr_x_is_ext)
-			ext_addr_mux = ext_map(SPACE_X, wr_x_addr);
+			ext_addr_mux = ext_map(SPACE_X, exec_waddr);
 		else
-			ext_addr_mux = ext_map(SPACE_Y, wr_y_addr);
+			ext_addr_mux = ext_map(SPACE_Y, exec_waddr);
 	end
 end
 assign ext_ram_addr = ext_addr_mux;
@@ -1282,24 +1286,19 @@ wire        use_pp_idx = (ir[23:20] == 4'h0) &&
 wire  [5:0] pp_mux_idx = use_pp_idx ? ((ir[19:17] == 3'b101) ? ir[13:8] : ir[5:0])
                                     : eff_x_rda[5:0];
 (* keep = 1 *) wire [23:0] pp_rd_val = periph_x_read(pp_mux_idx);
-(* keep = 1 *) wire [23:0] x_rd_val  = (eff_x_rda >= 16'hFFC0)          ? pp_rd_val :
-                                       (eff_x_rda < 16'h0100)           ? x_ram_q :
-                                       (eff_x_rda < 16'h0200 && omr[2]) ? x_rom_q :
-                                       (!ext_mem_en)                    ? 24'd0 :
-                                       (dual_ext_rd ? x_ext_latch : ext_ram_q);
-(* keep = 1 *) wire [23:0] y_rd_val  = y_read_mux(eff_y_rda);
-(* keep = 1 *) wire [23:0] p_rd_val  = p_read_mux(eff_p_rda);
+wire [23:0] x_rd_val = (eff_x_rda >= 16'hFFC0)          ? pp_rd_val :
+                       (eff_x_rda < 16'h0100)           ? x_ram_q :
+                       (eff_x_rda < 16'h0200 && omr[2]) ? x_rom_q :
+                       (!ext_mem_en)                    ? 24'd0 :
+                       (dual_ext_rd ? x_ext_latch : ext_ram_q);
+wire [23:0] y_rd_val = y_read_mux(eff_y_rda);
+wire [23:0] p_rd_val = p_read_mux(eff_p_rda);
 
 reg        exec_pp_rd_x;
 reg  [5:0] exec_pp_rd_idx;
 reg        exec_lim_set;
 reg [23:0] bop_mem_val;
 reg        bop_tested_bit;
-reg [15:0] wr_s_addr_r;
-reg [23:0] wr_s_data_r, dual_wx_r, dual_wy_r;
-reg        use_dual_w;
-(* keep = 1 *) wire [15:0] wr_s_addr = wr_s_addr_r;
-(* keep = 1 *) wire [23:0] wr_s_data = wr_s_data_r;
 
 always @(*) begin : mem_write_decode
 	reg [24:0] rlim1, rlim2;
@@ -1312,11 +1311,11 @@ always @(*) begin : mem_write_decode
 	wr_p_en        = 1'b0;
 	wr_x_en        = 1'b0;
 	wr_y_en        = 1'b0;
-	use_dual_w     = 1'b0;
-	wr_s_addr_r    = eff_ea1;
-	wr_s_data_r    = rp1_out[23:0];
-	dual_wx_r      = 24'd0;
-	dual_wy_r      = 24'd0;
+	wr_wb2_en      = 1'b0;
+	exec_waddr     = eff_ea1;
+	exec_wdata     = rp1_out[23:0];
+	wb2_y_addr     = ea2_addr;
+	wb2_y_data     = 24'd0;
 	exec_pp_rd_x   = 1'b0;
 	exec_pp_rd_idx = 6'd0;
 	exec_lim_set   = 1'b0;
@@ -1327,8 +1326,7 @@ always @(*) begin : mem_write_decode
 	pm45_a  = ir[14] ? eff_ea1 : {10'd0, ir[13:8]};
 
 	if (ir[23]) begin
-		// PM_8
-		use_dual_w = 1'b1;
+		// PM_8: if both X and Y store, X stores in C_EXEC and Y stores in C_WB2
 		pm_sel1 = ir[19:18];
 		pm_sel2 = ir[17:16];
 		rlim1 = (pm_sel1 == 2'd0) ? {1'b0, reg_x0} :
@@ -1337,14 +1335,22 @@ always @(*) begin : mem_write_decode
 		rlim2 = (pm_sel2 == 2'd0) ? {1'b0, reg_y0} :
 		        (pm_sel2 == 2'd1) ? {1'b0, reg_y1} :
 		        (pm_sel2 == 2'd2) ? lim_a_w : lim_b_w;
-		dual_wx_r = rlim1[23:0];
-		dual_wy_r = rlim2[23:0];
+		wb2_y_addr = ea2_addr;
+		wb2_y_data = rlim2[23:0];
 		if (!ir[15]) begin
 			wr_x_en      = 1'b1;
+			exec_waddr   = eff_ea1;
+			exec_wdata   = rlim1[23:0];
 			exec_lim_set = exec_lim_set | rlim1[24];
+			if (!ir[22]) begin
+				wr_wb2_en    = 1'b1;
+				exec_lim_set = exec_lim_set | rlim2[24];
+			end
 		end
-		if (!ir[22]) begin
+		else if (!ir[22]) begin
 			wr_y_en      = 1'b1;
+			exec_waddr   = ea2_addr;
+			exec_wdata   = rlim2[23:0];
 			exec_lim_set = exec_lim_set | rlim2[24];
 		end
 	end
@@ -1356,7 +1362,7 @@ always @(*) begin : mem_write_decode
 		        (pm_sel1 == 2'd2) ? lim_a_w : lim_b_w;
 		rlim2 = (ir[14] ? ir[19] : ir[17]) ? lim_b_w : lim_a_w;
 		exec_lim_set = rlim2[24];
-		wr_s_data_r  = rlim1[23:0];
+		exec_wdata   = rlim1[23:0];
 		if (!ir[15]) begin
 			exec_lim_set = exec_lim_set | rlim1[24];
 			wr_x_en      = !ir[14];
@@ -1364,45 +1370,45 @@ always @(*) begin : mem_write_decode
 		end
 	end
 	else if (is_pm4x) begin
-		// PM_4x (L: 48-bit move)
-		use_dual_w  = 1'b1;
-		wr_s_addr_r = pm45_a;
-		l_reg       = {ir[19], ir[17:16]};
+		// PM_4x (L: 48-bit move: X stores in C_EXEC, Y stores in C_WB2)
+		exec_waddr = pm45_a;
+		wb2_y_addr = pm45_a;
+		l_reg      = {ir[19], ir[17:16]};
 		if (!ir[15]) begin
-			wr_x_en = 1'b1;
-			wr_y_en = 1'b1;
+			wr_x_en   = 1'b1;
+			wr_wb2_en = 1'b1;
 			case (l_reg)
-				3'd0: begin dual_wx_r = reg_a1; dual_wy_r = reg_a0; end
-				3'd1: begin dual_wx_r = reg_b1; dual_wy_r = reg_b0; end
-				3'd2: begin dual_wx_r = reg_x1; dual_wy_r = reg_x0; end
-				3'd3: begin dual_wx_r = reg_y1; dual_wy_r = reg_y0; end
+				3'd0: begin exec_wdata = reg_a1; wb2_y_data = reg_a0; end
+				3'd1: begin exec_wdata = reg_b1; wb2_y_data = reg_b0; end
+				3'd2: begin exec_wdata = reg_x1; wb2_y_data = reg_x0; end
+				3'd3: begin exec_wdata = reg_y1; wb2_y_data = reg_y0; end
 				3'd4: begin
 					exec_lim_set = lim_a_w[24];
-					dual_wx_r    = lim_a_w[23:0];
-					dual_wy_r    = lim_a_w[24] ? (lim_a_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_a0;
+					exec_wdata   = lim_a_w[23:0];
+					wb2_y_data   = lim_a_w[24] ? (lim_a_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_a0;
 				end
 				3'd5: begin
 					exec_lim_set = lim_b_w[24];
-					dual_wx_r    = lim_b_w[23:0];
-					dual_wy_r    = lim_b_w[24] ? (lim_b_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_b0;
+					exec_wdata   = lim_b_w[23:0];
+					wb2_y_data   = lim_b_w[24] ? (lim_b_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_b0;
 				end
 				3'd6: begin
 					exec_lim_set = lim_a_w[24] | lim_b_w[24];
-					dual_wx_r    = lim_a_w[23:0];
-					dual_wy_r    = lim_b_w[23:0];
+					exec_wdata   = lim_a_w[23:0];
+					wb2_y_data   = lim_b_w[23:0];
 				end
 				3'd7: begin
 					exec_lim_set = lim_b_w[24] | lim_a_w[24];
-					dual_wx_r    = lim_b_w[23:0];
-					dual_wy_r    = lim_a_w[23:0];
+					exec_wdata   = lim_b_w[23:0];
+					wb2_y_data   = lim_a_w[23:0];
 				end
 			endcase
 		end
 	end
 	else if (ir[23:22] == 2'b01) begin
 		// PM_5
-		wr_s_addr_r = pm45_a;
-		wr_s_data_r = rp1_out[23:0];
+		exec_waddr = pm45_a;
+		exec_wdata = rp1_out[23:0];
 		if (!ir[15]) begin
 			exec_lim_set = rp1_out[24];
 			wr_x_en      = !ir[19];
@@ -1423,8 +1429,8 @@ always @(*) begin : mem_write_decode
 				end
 				else if (ir[16] && !ir[7] && ir[5] && !ir[15]) begin
 					exec_lim_set = rp1_out[24];
-					wr_s_addr_r  = pm45_a;
-					wr_s_data_r  = rp1_out[23:0];
+					exec_waddr   = pm45_a;
+					exec_wdata   = rp1_out[23:0];
 					wr_x_en      = !ir[6];
 					wr_y_en      =  ir[6];
 				end
@@ -1436,23 +1442,23 @@ always @(*) begin : mem_write_decode
 				else if (ir[16] && !ir[15]) begin
 					exec_lim_set = rp1_out[24];
 					wr_p_en      = 1'b1;
-					wr_s_addr_r  = pm45_a;
-					wr_s_data_r  = rp1_out[23:0];
+					exec_waddr   = pm45_a;
+					exec_wdata   = rp1_out[23:0];
 				end
 			end
 			3'b100: begin
 				if (!ir[14]) begin // PM_0: A/B -> X/Y:ea
 					rlim1        = ir[16] ? lim_b_w : lim_a_w;
 					exec_lim_set = rlim1[24];
-					wr_s_data_r  = rlim1[23:0];
+					exec_wdata   = rlim1[23:0];
 					wr_x_en      = !ir[15];
 					wr_y_en      =  ir[15];
 				end
 				else if (ir[7:6] == 2'b00) begin // MOVEP_0
 					if (ir[15]) begin
 						exec_lim_set = rp1_out[24];
-						wr_s_addr_r  = {10'h3FF, ir[5:0]};
-						wr_s_data_r  = rp1_out[23:0];
+						exec_waddr   = {10'h3FF, ir[5:0]};
+						exec_wdata   = rp1_out[23:0];
 						wr_x_en      = !ir[16];
 						wr_y_en      =  ir[16];
 					end
@@ -1463,30 +1469,30 @@ always @(*) begin : mem_write_decode
 				end
 				else if (ir[7:6] == 2'b01) begin // MOVEP_1
 					if (ir[15]) begin
-						wr_s_addr_r = {10'h3FF, ir[5:0]};
-						wr_s_data_r = p_rd_val;
-						wr_x_en     = !ir[16];
-						wr_y_en     =  ir[16];
+						exec_waddr = {10'h3FF, ir[5:0]};
+						exec_wdata = p_rd_val;
+						wr_x_en    = !ir[16];
+						wr_y_en    =  ir[16];
 					end
 					else begin
 						exec_pp_rd_x   = !ir[16];
 						exec_pp_rd_idx = ir[5:0];
 						wr_p_en        = 1'b1;
-						wr_s_data_r    = ir[16] ? 24'd0 : pp_rd_val;
+						exec_wdata     = ir[16] ? 24'd0 : pp_rd_val;
 					end
 				end
 				else if (ir[7]) begin // MOVEP_23
 					if (ir[15]) begin
-						mvp_src     = ea1_is_imm ? ext_word : (ir[6] ? y_rd_val : x_rd_val);
-						wr_s_addr_r = {10'h3FF, ir[5:0]};
-						wr_s_data_r = mvp_src;
-						wr_x_en     = !ir[16];
-						wr_y_en     =  ir[16];
+						mvp_src    = ea1_is_imm ? ext_word : (ir[6] ? y_rd_val : x_rd_val);
+						exec_waddr = {10'h3FF, ir[5:0]};
+						exec_wdata = mvp_src;
+						wr_x_en    = !ir[16];
+						wr_y_en    =  ir[16];
 					end
 					else begin
 						exec_pp_rd_x   = !ir[16];
 						exec_pp_rd_idx = ir[5:0];
-						wr_s_data_r    = ir[16] ? 24'd0 : pp_rd_val;
+						exec_wdata     = ir[16] ? 24'd0 : pp_rd_val;
 						wr_x_en        = !ir[6];
 						wr_y_en        =  ir[6];
 					end
@@ -1494,8 +1500,8 @@ always @(*) begin : mem_write_decode
 			end
 			3'b101: begin
 				if (ir[15:14] != 2'b11) begin
-					wr_s_addr_r = (ir[15:14] == 2'b00) ? {10'd0, ir[13:8]} :
-					              (ir[15:14] == 2'b10) ? {10'h3FF, ir[13:8]} : eff_ea1;
+					exec_waddr = (ir[15:14] == 2'b00) ? {10'd0, ir[13:8]} :
+					             (ir[15:14] == 2'b10) ? {10'h3FF, ir[13:8]} : eff_ea1;
 					if (ir[15:14] == 2'b10) begin
 						exec_pp_rd_x   = !ir[6];
 						exec_pp_rd_idx = ir[13:8];
@@ -1507,9 +1513,9 @@ always @(*) begin : mem_write_decode
 					bop_mem_val    = b_src;
 					bop_tested_bit = (ir[4:0] < 5'd24) ? b_src[ir[4:0]] : 1'b0;
 					if (!ir[7] && !(ir[16] && ir[5])) begin // BCLR / BSET / BCHG
-						wr_s_data_r = ir[16] ? (b_src ^ (24'd1 << ir[4:0])) :
-						              ir[5]  ? (b_src | (24'd1 << ir[4:0])) :
-						                       (b_src & ~(24'd1 << ir[4:0]));
+						exec_wdata = ir[16] ? (b_src ^ (24'd1 << ir[4:0])) :
+						             ir[5]  ? (b_src | (24'd1 << ir[4:0])) :
+						                      (b_src & ~(24'd1 << ir[4:0]));
 						wr_x_en = !ir[6];
 						wr_y_en =  ir[6];
 					end
@@ -1523,13 +1529,6 @@ always @(*) begin : mem_write_decode
 			default: ;
 		endcase
 	end
-
-	wr_p_addr = wr_s_addr;
-	wr_p_data = wr_s_data;
-	wr_x_addr = wr_s_addr;
-	wr_y_addr = ir[23] ? ea2_addr : wr_s_addr;
-	wr_x_data = use_dual_w ? dual_wx_r : wr_s_data;
-	wr_y_data = use_dual_w ? dual_wy_r : wr_s_data;
 end
 
 //----------------------------------------------------------------------------
@@ -1638,9 +1637,8 @@ always @(posedge clk) begin : main_seq
 	reg  [7:0] next_txh, next_txm, next_txl, dma_rx_byte, b_mem;
 	reg [23:0] h_tx_word, mv_val;
 	reg [15:0] next_pc, next_sr, jmp_tgt, do_cnt;
-	reg        pc_jumped, is_call_vec, is_jmp_vec, dual_ext_wr, go_stk2;
-	reg [55:0] acc_a_in, acc_b_in;
-	(* keep = 1 *) reg [55:0] next_a, next_b;
+	reg        pc_jumped, is_call_vec, is_jmp_vec, go_stk2;
+	reg [55:0] acc_a_in, acc_b_in, next_a, next_b;
 	reg        wr_a, wr_b;
 	reg [73:0] alu_out;
 	reg  [1:0] p_s1, alu_spec;
@@ -1652,7 +1650,7 @@ always @(posedge clk) begin : main_seq
 	reg  [2:0] r_mem_wa, n_mem_wa, m_mem_wa;
 	reg [15:0] r_mem_wd, n_mem_wd, m_mem_wd;
 	reg  [5:0] rw_dst;
-	(* keep = 1 *) reg [23:0] rw_val;
+	reg [23:0] rw_val;
 	reg  [1:0] stk_op;
 	reg [15:0] stk_ph, stk_pl;
 	reg  [3:0] stk_mem_wa;
@@ -1721,7 +1719,6 @@ always @(posedge clk) begin : main_seq
 		wb2_data    <= 24'd0;
 		mul_a       <= 24'sd0;
 		mul_b       <= 24'sd0;
-		mul_neg     <= 1'b0;
 		reset_dsp_core;
 	end
 	else begin
@@ -2053,7 +2050,6 @@ always @(posedge clk) begin : main_seq
 					end
 
 					// Latch MAC operands for 27x27 hardware DSP block
-					mul_neg <= ir_w[2];
 					case (ir_w[6:4])
 						3'd0: begin mul_a <= reg_x0; mul_b <= reg_x0; end
 						3'd1: begin mul_a <= reg_y0; mul_b <= reg_y0; end
@@ -2140,24 +2136,24 @@ always @(posedge clk) begin : main_seq
 						ssi_sr[7] <= 1'b0;
 
 					// Peripheral write side-effects (X:$FFE0..$FFFF)
-					if (wr_x_en && (wr_x_addr >= 16'hFFC0)) begin
-						case (wr_x_addr[5:0])
-							6'h20: per_pbc   <= wr_x_data[0];
-							6'h21: per_pcc   <= wr_x_data[8:0];
-							6'h22: per_pbddr <= wr_x_data[14:0];
-							6'h23: per_pcddr <= wr_x_data[8:0];
-							6'h24: per_pbd   <= wr_x_data[14:0];
-							6'h25: per_pcd   <= wr_x_data[8:0];
-							6'h28: per_hcr   <= wr_x_data[4:0];
+					if (wr_x_en && (exec_waddr >= 16'hFFC0)) begin
+						case (exec_waddr[5:0])
+							6'h20: per_pbc   <= exec_wdata[0];
+							6'h21: per_pcc   <= exec_wdata[8:0];
+							6'h22: per_pbddr <= exec_wdata[14:0];
+							6'h23: per_pcddr <= exec_wdata[8:0];
+							6'h24: per_pbd   <= exec_wdata[14:0];
+							6'h25: per_pcd   <= exec_wdata[8:0];
+							6'h28: per_hcr   <= exec_wdata[4:0];
 							6'h2B: d_htx_push = 1'b1;
-							6'h2C: ssi_cra   <= wr_x_data[15:0];
-							6'h2D: ssi_crb   <= wr_x_data[15:0];
+							6'h2C: ssi_cra   <= exec_wdata[15:0];
+							6'h2D: ssi_crb   <= exec_wdata[15:0];
 							6'h2E: ssi_sr[6] <= 1'b0; // dummy write TSR clears TDE
-							6'h2F: begin ssi_tx <= wr_x_data; ssi_sr[6] <= 1'b0; end
-							6'h30: sci_scr   <= wr_x_data[15:0];
-							6'h32: sci_sccr  <= wr_x_data[15:0];
-							6'h3E: per_bcr   <= wr_x_data[15:0];
-							6'h3F: per_ipr   <= wr_x_data[15:0];
+							6'h2F: begin ssi_tx <= exec_wdata; ssi_sr[6] <= 1'b0; end
+							6'h30: sci_scr   <= exec_wdata[15:0];
+							6'h32: sci_sccr  <= exec_wdata[15:0];
+							6'h3E: per_bcr   <= exec_wdata[15:0];
+							6'h3F: per_ipr   <= exec_wdata[15:0];
 							default: ;
 						endcase
 					end
@@ -2704,12 +2700,10 @@ always @(posedge clk) begin : main_seq
 						default: ;
 					endcase
 
-					// Dual external SRAM store (L: or PM_8 X+Y both hitting ext_ram) / 2nd stack cycle
-					dual_ext_wr = (wr_x_is_ext && wr_y_is_ext) ||
-					              (wr_p_is_ext && (wr_x_is_ext || wr_y_is_ext));
-					if (dual_ext_wr && ext_mem_en) begin
-						wb2_addr  <= wr_y_addr;
-						wb2_data  <= wr_y_data;
+					// 2nd store cycle for dual X+Y writes (L: or PM_8 X+Y) / 2nd stack cycle
+					if (wr_wb2_en) begin
+						wb2_addr  <= wb2_y_addr;
+						wb2_data  <= wb2_y_data;
 						pend_stk2 <= go_stk2;
 						cstate    <= C_WB2;
 					end
@@ -2811,18 +2805,18 @@ always @(posedge clk) begin : main_seq
 				isr_rxdf <= 1'b0;
 			end
 			else if (d_htx_push && h_rx_pop) begin
-				host_rx  <= wr_x_data;
+				host_rx  <= exec_wdata;
 				isr_rxdf <= 1'b1;
 				hsr_htde <= 1'b1;
 			end
 			else if (d_htx_push) begin
 				if (!isr_rxdf && hsr_htde) begin
-					host_rx  <= wr_x_data;
+					host_rx  <= exec_wdata;
 					isr_rxdf <= 1'b1;
 					hsr_htde <= 1'b1;
 				end
 				else begin
-					dsp_htx  <= wr_x_data;
+					dsp_htx  <= exec_wdata;
 					hsr_htde <= 1'b0;
 				end
 			end

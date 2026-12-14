@@ -98,7 +98,9 @@ always @(posedge clk) begin
 	else ack_r <= 0;
 end
 
-integer errors = 0;
+integer    errors = 0;
+reg  [7:0] b8, csr_b;
+reg [23:0] rxw;
 task check;
 	input cond;
 	input [639:0] name;
@@ -230,8 +232,6 @@ endtask
 reg [23:0] prog [0:511];
 integer    prog_len;
 integer    k;
-reg  [7:0] b8, csr_b;
-reg [23:0] rxw;
 
 initial begin
 	for (k = 0; k < 16384; k = k + 1) ram[k] = 32'd0;
