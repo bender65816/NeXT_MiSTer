@@ -189,7 +189,7 @@ reg   [2:0] dsk_nblk = 0;
 reg   [8:0] dsk_skip = 0;
 localparam [2:0] D_IDLE = 3'd0, D_RGO = 3'd1, D_RACK = 3'd2,
                  D_WGO = 3'd3, D_WACK = 3'd4, D_NEXT = 3'd5;
-reg   [2:0] dst = D_IDLE;
+(* syn_encoding = "user" *) reg [2:0] dst = D_IDLE;
 reg         dsk_is_wr = 0;       // the run puts a sector back
 reg         dsk_erase = 0;       // ... as 0xFF rather than the buffer
 reg         dsk_owner = 0;       // drive that initiated the current SD run
@@ -207,9 +207,10 @@ reg   [7:0] stage [0:511];
 reg   [7:0] stage_q;
 reg         win_q;
 wire  [8:0] sd_addr9 = sd_buff_addr[8:0];
-wire [11:0] wgidx = {1'd0, dsk_blk, 8'd0, 1'd0} + {3'd0, sd_addr9};
-wire        wgin  = (wgidx >= {3'd0, dsk_skip}) &&
-                    ((wgidx - {3'd0, dsk_skip}) < SECT_DISK);
+wire [11:0] wgidx    = {dsk_blk, sd_addr9};
+wire [12:0] wg_diff  = {1'b0, wgidx} - {4'd0, dsk_skip};
+wire        wgin     = (sd_buff_addr[10:9] == 2'b00) &&
+                       !wg_diff[12] && (wg_diff[11:0] < SECT_DISK);
 always @(posedge clk) begin
 	if (dsk_active && dsk_read_window && sd_buff_wr)
 		stage[sd_addr9] <= sd_buff_dout;
@@ -225,7 +226,7 @@ assign sd_buff_din = hst_act ? ecc_q :
 
 reg  [3:0] sec_offset [0:1];     // sector under the head
 reg [20:0] sec_timer = 0;
-reg  [2:0] fmt_mode = FM_IDLE;
+(* syn_encoding = "user" *) reg [2:0] fmt_mode = FM_IDLE;
 reg  [8:0] sector_counter = 0;   // 0 written to the register means 256
 reg        write_timing = 0;
 reg  [5:0] sector_misses = 0;
@@ -343,7 +344,7 @@ reg        eccout = 1;
 
 localparam ECC_DONE = 3'd0, ECC_FILL = 3'd1, ECC_ECCING = 3'd2,
            ECC_DRAIN = 3'd3, ECC_RS = 3'd4, ECC_WAIT = 3'd5;
-reg  [2:0] ecc_state;
+(* syn_encoding = "user" *) reg [2:0] ecc_state;
 reg        ecc_is_read;          // current mode: 1 = ECC read (drain)
 reg        ecc_verify;           // disk VERIFY decodes but does not DMA-drain
 reg        ecc_repeat;
@@ -378,7 +379,7 @@ wire fmt_pipeline_busy = (fmt_mode != FM_IDLE) &&
                            !fmt_read_overlap_ready));
 
 localparam M_IDLE = 3'd0, M_REQ = 3'd1, M_WAIT = 3'd2, M_PRE = 3'd3;
-reg  [2:0] mst;
+(* syn_encoding = "user" *) reg [2:0] mst;
 
 // Reed-Solomon codec, served by the HPS through the MO slot's window: the
 // transform bank goes out as one 3-block write of the ECC window LBA and
@@ -391,7 +392,7 @@ wire        rs_active = (ecc_state == ECC_RS);
 localparam [31:0] ECC_BLK = 32'h7E00_0000;
 localparam [2:0] H_IDLE = 3'd0, H_WGO = 3'd1, H_WACK = 3'd2,
                  H_RGO = 3'd3, H_RACK = 3'd4, H_END = 3'd5, H_GAP = 3'd6;
-reg   [2:0] hst = H_IDLE;
+(* syn_encoding = "user" *) reg [2:0] hst = H_IDLE;
 // The exchange owns the card port only while it runs: in BLOCKS mode the
 // codec is asked for while the sector engine is still putting the other
 // bank back, and that transaction keeps its own LBA and data.
@@ -420,7 +421,7 @@ reg         mo_we;
 // While a block goes back to the card the buffer must answer in step
 // with the byte being asked for: registering the address as well as
 // the data would put it two cycles behind, and zeroes go out instead.
-wire [10:0] dsk_wr_addr = wgidx[10:0] - {2'd0, dsk_skip};
+wire [10:0] dsk_wr_addr = wg_diff[10:0];
 wire [10:0] dsk_mem_addr = dsk_is_wr ? dsk_wr_addr : dsk_addr;
 wire        mo_bank = (ecc_state == ECC_DRAIN) ? eccout : eccin;
 
@@ -497,18 +498,25 @@ task automatic dma_bus_exception;
 	end
 endtask
 
+wire  [4:0] fmt_snum_nx  = {1'b0, sector_num} + {1'b0, sector_incr};
+wire [15:0] fmt_track_nx = {tracknumh, tracknuml} + {15'd0, fmt_snum_nx[4]};
+wire        dsk_trk_bad  = (cur_track < MO_TRACK_OFFSET) ||
+                           (cur_track >= (MO_TRACK_OFFSET + MO_TRACK_LIMIT));
+wire [31:0] dsk_lsec     = {12'd0, cur_track - MO_TRACK_OFFSET, sec_offset[dnum]};
+wire [31:0] dsk_boff     = (dsk_lsec << 10) + (dsk_lsec << 8) + (dsk_lsec << 4);
+wire [11:0] dsk_span     = {3'd0, dsk_boff[8:0]} + (SECT_DISK + 12'd511);
+wire [15:0] seek_target_w= {ho_pos[dnum], drv_cmd[11:0]};
+wire [16:0] seek_diff_w  = {1'b0, cur_track} - {1'b0, seek_target_w};
+wire [15:0] seek_abs_w   = seek_diff_w[16] ? (16'd0 - seek_diff_w[15:0]) : seek_diff_w[15:0];
+wire [31:0] d_next_inc   = d_next + 32'd1;
+
 // fmt_sector_done(): step the formatter's address and count the
 // sector off; the operation completes when the count runs out
 task automatic fmt_sector_done;
-	reg [15:0] track;
-	reg  [4:0] snum;
 	begin
-		track = {tracknumh, tracknuml};
-		snum  = {1'b0, sector_num} + {1'b0, sector_incr};
-		track = track + {15'd0, snum[4]};
-		sector_num <= snum[3:0];
-		tracknumh  <= track[15:8];
-		tracknuml  <= track[7:0];
+		sector_num <= fmt_snum_nx[3:0];
+		tracknumh  <= fmt_track_nx[15:8];
+		tracknuml  <= fmt_track_nx[7:0];
 		sector_counter <= sector_counter - 1'd1;
 		if (sector_counter == 9'd1) begin
 			fmt_mode <= FM_IDLE;
@@ -520,36 +528,22 @@ endtask
 // Start the run of card blocks holding one 1296 byte sector.  A track
 // outside the disk is a formatter timeout, not an access.
 task automatic dsk_start;
-	input [23:0] sid;
 	input        is_wr;
 	input        is_erase;
-	reg [31:0] lsec;
-	reg [31:0] boff;
-	reg [11:0] span;
 	begin
-		// Explicit defaults keep older synthesis front-ends from inferring
-		// latches for automatic task temporaries on the out-of-range path.
-		lsec = 0;
-		boff = 0;
-		span = 0;
 		if (dsk_abort_wait) begin
 			// The formatter will see the sector again on the next revolution;
 			// do not let a still-asserted ack from an aborted run satisfy it.
 		end
-		else if (sid[23:8] < MO_TRACK_OFFSET ||
-		    sid[23:8] >= (MO_TRACK_OFFSET + MO_TRACK_LIMIT)) begin
+		else if (dsk_trk_bad) begin
 			fmt_mode <= FM_IDLE;
 			osp_int(MOINT_TIMEOUT);
 		end
 		else begin
-			lsec = (({16'd0, sid[23:8]} - {16'd0, MO_TRACK_OFFSET}) << 4)
-			     + {28'd0, sid[3:0]};
-			boff = (lsec << 10) + (lsec << 8) + (lsec << 4);   // 1296 each
-			span = {3'd0, boff[8:0]} + SECT_DISK + 12'd511;
-			dsk_lba_r  <= boff[31:9];
-			dsk_skip   <= boff[8:0];
+			dsk_lba_r  <= dsk_boff[31:9];
+			dsk_skip   <= dsk_boff[8:0];
 			dsk_blk    <= 0;
-			dsk_nblk   <= span[11:9];
+			dsk_nblk   <= dsk_span[11:9];
 			dsk_active <= 1;
 			dsk_owner  <= dnum;
 			dsk_bank   <= is_wr ? eccout : eccin;
@@ -663,15 +657,10 @@ always @(posedge clk) begin
 
 		// place the streamed byte if it falls inside the sector window
 		if (!fmt_reset_bus && dsk_active && !dsk_is_wr &&
-		    dsk_read_window && sd_buff_wr) begin : place
-			reg [11:0] gidx;
-			gidx = {1'd0, dsk_blk, 8'd0, 1'd0} + {3'd0, sd_buff_addr};
-			if (gidx >= {3'd0, dsk_skip} &&
-			    (gidx - {3'd0, dsk_skip}) < SECT_DISK) begin
-				dsk_addr  <= (gidx - {3'd0, dsk_skip});
-				dsk_wdata <= sd_buff_dout;
-				dsk_we    <= 1;
-			end
+		    dsk_read_window && sd_buff_wr && wgin) begin
+			dsk_addr  <= wg_diff[10:0];
+			dsk_wdata <= sd_buff_dout;
+			dsk_we    <= 1;
 		end
 		mo_we <= 0;
 		rs_start_enc <= 0;
@@ -874,8 +863,6 @@ always @(posedge clk) begin
 		// slot is empty
 		//------------------------------------------------------------
 		if (drv_cmd_pend) begin : run_drive_command
-			reg [15:0] seek_target;
-			reg [16:0] seek_dist;
 			reg        jump_protected;
 			jump_protected = 0;
 			drv_cmd_pend <= 0;
@@ -946,13 +933,9 @@ always @(posedge clk) begin
 					drv_dly <= jump_protected ? CMD_DELAY : 21'd1600;
 				end
 				16'b0000_????_????_????: begin      // seek
-					seek_target = {ho_pos[dnum], drv_cmd[11:0]};
-					seek_dist = (head_pos[dnum] > seek_target) ?
-					            head_pos[dnum] - seek_target : seek_target - head_pos[dnum];
-					head_pos[dnum] <= seek_target;
+					head_pos[dnum] <= seek_target_w;
 					drv_seeking[dnum] <= 1;
-					drv_dly <= (seek_dist > 17'd95000) ? 21'd100000 :
-					           {4'd0, seek_dist} + 21'd5000;
+					drv_dly <= {5'd0, seek_abs_w} + 21'd5000;
 				end
 				default: begin
 					case (drv_cmd)
@@ -1115,7 +1098,7 @@ always @(posedge clk) begin
 					else if (match) begin
 						// fetch the sector into the buffer; the drain to
 						// memory follows when the run completes
-						dsk_start(sector_id, 1'b0, 1'b0);
+						dsk_start(1'b0, 1'b0);
 					end
 				end
 				FM_WRITE: begin
@@ -1128,7 +1111,7 @@ always @(posedge clk) begin
 							fmt_mode <= FM_IDLE;
 							osp_int(MOINT_TIMEOUT);
 						end
-						else dsk_start(sector_id, 1'b1, 1'b0);
+						else dsk_start(1'b1, 1'b0);
 					end
 					else if (!write_timing && !ecc_valid &&
 					         d_csr[0] && d_next < d_limit) begin
@@ -1154,12 +1137,12 @@ always @(posedge clk) begin
 							fmt_mode <= FM_IDLE;
 							osp_int(MOINT_TIMEOUT);
 						end
-						else dsk_start(sector_id, 1'b1, 1'b1);
+						else dsk_start(1'b1, 1'b1);
 					end
 				end
 				FM_VERIFY: begin
 					if (cur_head != VERIFY_HEAD) fmt_mode <= FM_IDLE;
-					else if (match) dsk_start(sector_id, 1'b0, 1'b0);
+					else if (match) dsk_start(1'b0, 1'b0);
 				end
 				default: ;
 				endcase
@@ -1345,7 +1328,7 @@ always @(posedge clk) begin
 						(d_next[1:0] == 2'd2) ? m_dout[15:8] : m_dout[7:0];
 					mo_we <= 1;
 					ecc_size_b[eccin] <= ecc_size_b[eccin] + 12'd1;
-					d_next <= d_next + 32'd1;
+					d_next <= d_next_inc;
 					mst <= M_REQ;
 				end
 				default: mst <= M_IDLE;
@@ -1539,7 +1522,7 @@ always @(posedge clk) begin
 				else if (m_ack) begin
 					m_req <= 0;
 					ecc_size_b[eccout] <= ecc_size_b[eccout] - 12'd1;
-					d_next <= d_next + 32'd1;
+					d_next <= d_next_inc;
 					mo_addr <= drain_pos[10:0] + 11'd1;
 					mst <= M_PRE;
 				end
