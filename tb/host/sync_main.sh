@@ -11,7 +11,7 @@ DEST=${1:-build/host}
 MAIN=${MAIN_SRC:-../../Main_MiSTer}
 [ -d "$MAIN/support/next" ] || { echo "*** Main_MiSTer not found at $MAIN (set MAIN_SRC)"; exit 1; }
 mkdir -p "$DEST/support/next" "$DEST/support/chd"
-for f in next_scsi next_cdrom next_cdrom_resp next_cdrom_play next_mo next_rs; do
+for f in next_scsi next_disk next_cdrom next_cdrom_resp next_cdrom_play next_mo next_rs; do
 	cp "$MAIN/support/next/$f.h" "$MAIN/support/next/$f.cpp" "$DEST/support/next/"
 done
 printf '#ifndef NEXT_ENET_H\n#define NEXT_ENET_H\nvoid next_enet_start(void);\nvoid next_enet_stop(void);\nvoid next_enet_poll(void);\n#endif\n' > "$DEST/support/next/next_enet.h"
