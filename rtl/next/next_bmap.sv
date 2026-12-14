@@ -25,10 +25,17 @@ module next_bmap
 
 	// bmap_tpe_select in bmap.c: set when both TPE bits (31 and 28) of
 	// register 0xD are written set, cleared when both are written clear
-	output reg    tpe_select
+	output reg    tpe_select,
+
+	// BMAP_BURWREN (reg 3) bits 29 and 28: DSP HREQ and TXD interrupt enables
+	output        dsp_hreq_en,
+	output        dsp_txdn_en
 );
 
 reg [31:0] regs [0:15];
+
+assign dsp_hreq_en = regs[3][29];
+assign dsp_txdn_en = regs[3][28];
 
 wire [3:0] ridx = addr[5:2];
 
