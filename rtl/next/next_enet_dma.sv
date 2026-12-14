@@ -108,6 +108,8 @@ localparam CSR_ENABLE = 0, CSR_SUPDATE = 1, CSR_COMPLETE = 3, CSR_BUSEXC = 4;
 reg  [7:0] tx_csr, rx_csr;
 reg [31:0] tx_next, tx_limit, tx_start, tx_stop;
 reg [31:0] rx_next, rx_limit, rx_start, rx_stop;
+// Non-turbo MB8795 DMA only reads back EN_RX saved limit (0x4144) for received
+// packet length; all other saved-pointer slots fall through to next_dma_stub BRAM.
 reg [31:0] rx_slimit;
 
 assign int_en_tx_dma = tx_csr[CSR_COMPLETE];
