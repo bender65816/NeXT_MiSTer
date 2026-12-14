@@ -125,19 +125,22 @@ endfunction
 // clock register read, rtc_get_clock() in rtcnvram.c
 function [7:0] clock_get;
 	input [7:0] a;
-	case (a[6:0])
-		7'h20: clock_get = t_sec;
-		7'h21: clock_get = t_min;
-		7'h22: clock_get = t_hour;
-		7'h23: clock_get = t_wday;
-		7'h24: clock_get = t_mday;
-		7'h25: clock_get = t_month;
-		7'h26: clock_get = t_year;
-		7'h30: clock_get = 8'h00;      // status
-		7'h31: clock_get = clkctrl;
-		7'h32: clock_get = intctrl;
-		default: clock_get = 8'h00;
-	endcase
+	begin
+		if (a[6] || !a[5] || a[3])
+			clock_get = 8'h00;
+		else case ({a[4], a[2:0]})
+			4'h0: clock_get = t_sec;
+			4'h1: clock_get = t_min;
+			4'h2: clock_get = t_hour;
+			4'h3: clock_get = t_wday;
+			4'h4: clock_get = t_mday;
+			4'h5: clock_get = t_month;
+			4'h6: clock_get = t_year;
+			4'h9: clock_get = clkctrl;
+			4'hA: clock_get = intctrl;
+			default: clock_get = 8'h00;
+		endcase
+	end
 endfunction
 
 // serial engine state advance happens on SCR2 byte 2 writes below
