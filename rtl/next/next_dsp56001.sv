@@ -1697,11 +1697,11 @@ always @(posedge clk) begin : main_seq
 	reg  [5:0] r_dst, r_src;
 	reg        b_cond, nse_t, is_par_alu;
 	reg        rw_en, rw_ind, stk_mem_we;
-	reg        r_mem_we, n_mem_we, m_mem_we;
+	reg        r_mem_we, n_mem_we, m_mem_we, r_use_dec, r_use_mv;
 	reg  [2:0] r_mem_wa, n_mem_wa, m_mem_wa;
 	reg [15:0] r_mem_wd, n_mem_wd, m_mem_wd;
 	reg  [5:0] rw_dst;
-	reg  [1:0] stk_op;
+	reg        stk_push, stk_pop, stk_pop_do;
 	reg [15:0] stk_ph, stk_pl;
 	reg  [3:0] stk_mem_wa;
 	reg [31:0] stk_mem_wd;
@@ -1717,15 +1717,17 @@ always @(posedge clk) begin : main_seq
 	rw_en           = 1'b0;
 	rw_ind          = 1'b0;
 	rw_dst          = 6'd0;
-	stk_op          = 2'd0;
+	stk_push        = 1'b0;
+	stk_pop         = 1'b0;
+	stk_pop_do      = 1'b0;
 	stk_ph          = 16'd0;
 	stk_pl          = 16'd0;
 	stk_mem_we      = 1'b0;
 	stk_mem_wa      = 4'd0;
 	stk_mem_wd      = 32'd0;
-	r_mem_we        = 1'b0; r_mem_wa = 3'd0; r_mem_wd = 16'd0;
-	n_mem_we        = 1'b0; n_mem_wa = 3'd0; n_mem_wd = 16'd0;
-	m_mem_we        = 1'b0; m_mem_wa = 3'd0; m_mem_wd = 16'd0;
+	r_mem_we        = 1'b0;
+	n_mem_we        = 1'b0;
+	m_mem_we        = 1'b0;
 	next_txh        = host_tx[23:16];
 	next_txm        = host_tx[15:8];
 	next_txl        = host_tx[7:0];
@@ -2081,21 +2083,13 @@ always @(posedge clk) begin : main_seq
 
 					if (dec_ea1_rwr) begin
 						r_mem_we = 1'b1;
-						r_mem_wa = dec_ea1_mode[2:0];
-						r_mem_wd = dec_ea1_rnew;
 						if (!ir_w[23] && agu_p_we && agu_p_reg == {3'b010, dec_ea1_mode[2:0]})
 							agu_p_we <= 1'b0;
 					end
 					if (!ir_w[23] && agu_p_we) begin
-						if (agu_p_reg[5:3] == 3'b011) begin
-							n_mem_we = 1'b1; n_mem_wa = agu_p_reg[2:0]; n_mem_wd = agu_p_val; agu_p_we <= 1'b0;
-						end
-						else if (agu_p_reg[5:3] == 3'b100) begin
-							m_mem_we = 1'b1; m_mem_wa = agu_p_reg[2:0]; m_mem_wd = agu_p_val; agu_p_we <= 1'b0;
-						end
-						else if (!dec_ea1_rwr && agu_p_reg[5:3] == 3'b010) begin
-							r_mem_we = 1'b1; r_mem_wa = agu_p_reg[2:0]; r_mem_wd = agu_p_val; agu_p_we <= 1'b0;
-						end
+						if (agu_p_reg[5:3] == 3'b011)      begin n_mem_we = 1'b1; agu_p_we <= 1'b0; end
+						else if (agu_p_reg[5:3] == 3'b100) begin m_mem_we = 1'b1; agu_p_we <= 1'b0; end
+						else if (!dec_ea1_rwr && agu_p_reg[5:3] == 3'b010) begin r_mem_we = 1'b1; agu_p_we <= 1'b0; end
 					end
 
 					// Latch MAC operands for 27x27 hardware DSP block
@@ -2123,21 +2117,13 @@ always @(posedge clk) begin : main_seq
 				C_AGU2: begin
 					if (dec_ea1_rwr) begin
 						r_mem_we = 1'b1;
-						r_mem_wa = agu2_mode[2:0];
-						r_mem_wd = dec_ea1_rnew;
 						if (agu_p_we && agu_p_reg == {3'b010, agu2_mode[2:0]})
 							agu_p_we <= 1'b0;
 					end
 					if (agu_p_we) begin
-						if (agu_p_reg[5:3] == 3'b011) begin
-							n_mem_we = 1'b1; n_mem_wa = agu_p_reg[2:0]; n_mem_wd = agu_p_val; agu_p_we <= 1'b0;
-						end
-						else if (agu_p_reg[5:3] == 3'b100) begin
-							m_mem_we = 1'b1; m_mem_wa = agu_p_reg[2:0]; m_mem_wd = agu_p_val; agu_p_we <= 1'b0;
-						end
-						else if (!dec_ea1_rwr && agu_p_reg[5:3] == 3'b010) begin
-							r_mem_we = 1'b1; r_mem_wa = agu_p_reg[2:0]; r_mem_wd = agu_p_val; agu_p_we <= 1'b0;
-						end
+						if (agu_p_reg[5:3] == 3'b011)      begin n_mem_we = 1'b1; agu_p_we <= 1'b0; end
+						else if (agu_p_reg[5:3] == 3'b100) begin m_mem_we = 1'b1; agu_p_we <= 1'b0; end
+						else if (!dec_ea1_rwr && agu_p_reg[5:3] == 3'b010) begin r_mem_we = 1'b1; agu_p_we <= 1'b0; end
 					end
 					ea2_addr    <= dec_ea1_eff;
 					rd_y_addr   <= dec_ea1_eff;
@@ -2148,7 +2134,7 @@ always @(posedge clk) begin : main_seq
 
 				C_EXT: begin
 					if (agu_p_we && agu_p_reg[5:3] == 3'b010) begin
-						r_mem_we = 1'b1; r_mem_wa = agu_p_reg[2:0]; r_mem_wd = agu_p_val; agu_p_we <= 1'b0;
+						r_mem_we = 1'b1; agu_p_we <= 1'b0;
 					end
 					ext_word <= ext_w;
 					if (ea1_is_abs) begin
@@ -2167,7 +2153,7 @@ always @(posedge clk) begin : main_seq
 
 				C_MEM2: begin
 					if (agu_p_we && agu_p_reg[5:3] == 3'b010) begin
-						r_mem_we = 1'b1; r_mem_wa = agu_p_reg[2:0]; r_mem_wd = agu_p_val; agu_p_we <= 1'b0;
+						r_mem_we = 1'b1; agu_p_we <= 1'b0;
 					end
 					x_ext_latch <= ext_ram_q;
 					cstate      <= C_EXEC;
@@ -2348,14 +2334,14 @@ always @(posedge clk) begin : main_seq
 											pc_jumped = 1'b1;
 											jmp_tgt   = ssh;
 											sr        <= ssl;
-											stk_op    = 2'd2;
+											stk_pop   = 1'b1;
 										end
 										24'h000005: pend_illegal <= 1'b1; // ILLEGAL
 										24'h000006: pend_swi     <= 1'b1; // SWI
 										24'h00000C: begin // RTS
 											pc_jumped = 1'b1;
 											jmp_tgt   = ssh;
-											stk_op    = 2'd2;
+											stk_pop   = 1'b1;
 										end
 										24'h000084: begin // RESET (on-chip peripherals)
 											soft_rst_periph = 1'b1;
@@ -2376,10 +2362,11 @@ always @(posedge clk) begin : main_seq
 										24'h000086: halted_wait <= 1'b1; // WAIT
 										24'h000087: halted_stop <= 1'b1; // STOP
 										24'h00008C: begin // ENDDO
-											sr[SR_LF] <= ssl[SR_LF];
-											stk_op    = 2'd3;
-											stk2_mode <= 2'd0;
-											go_stk2   = 1'b1;
+											sr[SR_LF]  <= ssl[SR_LF];
+											stk_pop    = 1'b1;
+											stk_pop_do = 1'b1;
+											stk2_mode  <= 2'd0;
+											go_stk2    = 1'b1;
 										end
 										default: ;
 									endcase
@@ -2445,7 +2432,7 @@ always @(posedge clk) begin : main_seq
 									r_src  = ir[15] ? ir[13:8] : ir[5:0];
 									r_dst  = ir[15] ? ir[5:0]  : ir[13:8];
 									if (!ir[15] && r_src == REG_SSH && r_dst != REG_SP && r_dst != REG_SSH)
-										stk_op = 2'd2;
+										stk_pop = 1'b1;
 									rw_en  = 1'b1;
 									rw_ind = 1'b1;
 									rw_dst = r_dst;
@@ -2462,7 +2449,7 @@ always @(posedge clk) begin : main_seq
 										rw_dst = ir[5:0];
 									end
 									else if (ir[5:0] == REG_SSH) begin
-										stk_op = 2'd2;
+										stk_pop = 1'b1;
 									end
 								end
 							end
@@ -2477,7 +2464,7 @@ always @(posedge clk) begin : main_seq
 										do_cnt = ir[6] ? y_rd_val[15:0] : x_rd_val[15:0];
 
 									if (!ir[5]) begin // DO
-										stk_op    = 2'd1;
+										stk_push  = 1'b1;
 										stk_ph    = la;
 										stk_pl    = lc;
 										stk2_mode <= 2'd1;
@@ -2501,7 +2488,7 @@ always @(posedge clk) begin : main_seq
 										rw_dst = ir[5:0];
 									end
 									else if (ir[5:0] == REG_SSH) begin
-										stk_op = 2'd2;
+										stk_pop = 1'b1;
 									end
 								end
 							end
@@ -2514,7 +2501,7 @@ always @(posedge clk) begin : main_seq
 										rw_dst = ir[13:8];
 									end
 									else if (ir[13:8] == REG_SSH) begin
-										stk_op = 2'd2;
+										stk_pop = 1'b1;
 									end
 								end
 							end
@@ -2589,8 +2576,6 @@ always @(posedge clk) begin : main_seq
 
 					if (agu_p_we && agu_p_reg[5:3] == 3'b010) begin
 						r_mem_we = 1'b1;
-						r_mem_wa = agu_p_reg[2:0];
-						r_mem_wd = agu_p_val;
 						agu_p_we <= 1'b0;
 					end
 
@@ -2620,15 +2605,9 @@ always @(posedge clk) begin : main_seq
 							stk_mem_wd = {ssh, mv_data[15:0]};
 						end
 						if (!rw_ind) begin
-							if (rw_dst[5:3] == 3'b010) begin
-								r_mem_we = 1'b1; r_mem_wa = rw_dst[2:0]; r_mem_wd = mv_data[15:0];
-							end
-							else if (rw_dst[5:3] == 3'b011) begin
-								n_mem_we = 1'b1; n_mem_wa = rw_dst[2:0]; n_mem_wd = mv_data[15:0];
-							end
-							else if (rw_dst[5:3] == 3'b100) begin
-								m_mem_we = 1'b1; m_mem_wa = rw_dst[2:0]; m_mem_wd = mv_data[15:0];
-							end
+							if (rw_dst[5:3] == 3'b010)      r_mem_we = 1'b1;
+							else if (rw_dst[5:3] == 3'b011) n_mem_we = 1'b1;
+							else if (rw_dst[5:3] == 3'b100) m_mem_we = 1'b1;
 						end
 					end
 
@@ -2658,8 +2637,8 @@ always @(posedge clk) begin : main_seq
 					// Post-Execute PC, Subroutine Stack, REP, DO & Interrupts
 					//--------------------------------------------------------
 					if (is_call_vec) begin
-						stk_op = 2'd1;
-						stk_pl = next_sr;
+						stk_push = 1'b1;
+						stk_pl   = next_sr;
 						if (int_in_vec) begin
 							// Long interrupt formed by JSR/JScc/JSSET/JSCLR in vector
 							stk_ph = int_save_pc;
@@ -2703,11 +2682,12 @@ always @(posedge clk) begin : main_seq
 					         !(ir[23:16] == 8'h06 && !ir[5]) && (ir != 24'h00008C) &&
 					         (next_pc == (la + 16'd1))) begin
 						if (lc == 16'd1) begin
-							sr[SR_LF] <= ssl[SR_LF];
-							stk_op    = 2'd3;
-							stk2_mode <= 2'd0;
-							go_stk2   = 1'b1;
-							pc        <= next_pc;
+							sr[SR_LF]  <= ssl[SR_LF];
+							stk_pop    = 1'b1;
+							stk_pop_do = 1'b1;
+							stk2_mode  <= 2'd0;
+							go_stk2    = 1'b1;
+							pc         <= next_pc;
 						end
 						else begin
 							lc <= lc - 16'd1;
@@ -2717,35 +2697,6 @@ always @(posedge clk) begin : main_seq
 					else begin
 						pc <= next_pc;
 					end
-
-					// Single shared hardware stack update
-					case (stk_op)
-						2'd1: begin
-							nse_t = sp[4] | sp_inc1[4];
-							if (!sp[4] && sp_inc1[4]) pend_stk_err <= 1'b1;
-							sp  <= {sp[5], nse_t, sp_inc1[3:0]};
-							ssh <= (sp_inc1[3:0] != 4'd0) ? stk_ph : 16'd0;
-							ssl <= (sp_inc1[3:0] != 4'd0) ? stk_pl : 16'd0;
-							stk_mem_we = (sp_inc1[3:0] != 4'd0);
-							stk_mem_wa = sp_inc1[3:0];
-							stk_mem_wd = {stk_ph, stk_pl};
-						end
-						2'd2: begin
-							if (!sp[4] && sp_dec1[4]) pend_stk_err <= 1'b1;
-							sp  <= {(sp[5] | sp_dec1[4]), (sp[4] | sp_dec1[4]), sp_dec1[3:0]};
-							ssh <= stk_rq[31:16];
-							ssl <= stk_rq[15:0];
-						end
-						2'd3: begin
-							if (!sp[4] && sp_dec1[4]) pend_stk_err <= 1'b1;
-							sp  <= {(sp[5] | sp_dec1[4]), (sp[4] | sp_dec1[4]), sp_dec1[3:0]};
-							la  <= stk_rq[31:16];
-							lc  <= stk_rq[15:0];
-							ssh <= stk_rq[31:16];
-							ssl <= stk_rq[15:0];
-						end
-						default: ;
-					endcase
 
 					// 2nd store cycle for dual X+Y writes (L: or PM_8 X+Y) / 2nd stack cycle
 					if (wr_wb2_en) begin
@@ -2774,27 +2725,17 @@ always @(posedge clk) begin : main_seq
 
 				C_STK2: begin
 					case (stk2_mode)
-						2'd0: begin // 2nd pop (ENDDO / DO-exit)
-							if (!sp[4] && sp_dec1[4]) pend_stk_err <= 1'b1;
-							sp  <= {(sp[5] | sp_dec1[4]), (sp[4] | sp_dec1[4]), sp_dec1[3:0]};
+						2'd0: stk_pop = 1'b1;
+						2'd1: begin
+							stk_push = 1'b1;
+							stk_ph   = stk2_h;
+							stk_pl   = stk2_l;
+						end
+						2'd2: begin
 							ssh <= stk_rq[31:16];
 							ssl <= stk_rq[15:0];
 						end
-						2'd1: begin // 2nd push (DO)
-							nse_t = sp[4] | sp_inc1[4];
-							if (!sp[4] && sp_inc1[4]) pend_stk_err <= 1'b1;
-							sp  <= {sp[5], nse_t, sp_inc1[3:0]};
-							ssh <= (sp_inc1[3:0] != 4'd0) ? stk2_h : 16'd0;
-							ssl <= (sp_inc1[3:0] != 4'd0) ? stk2_l : 16'd0;
-							stk_mem_we = (sp_inc1[3:0] != 4'd0);
-							stk_mem_wa = sp_inc1[3:0];
-							stk_mem_wd = {stk2_h, stk2_l};
-						end
-						2'd2: begin // sync SSH:SSL after write to REG_SP
-							ssh <= stk_rq[31:16];
-							ssl <= stk_rq[15:0];
-						end
-						2'd3: begin // sync SSL & commit stack_mem after write to REG_SSH
+						2'd3: begin
 							ssl <= stk_rq[15:0];
 							stk_mem_we = (sp[3:0] != 4'd0);
 							stk_mem_wa = sp[3:0];
@@ -2806,6 +2747,40 @@ always @(posedge clk) begin : main_seq
 
 				default: cstate <= C_FETCH;
 			endcase
+
+			// Single shared hardware stack push/pop across C_EXEC and C_STK2
+			if (stk_push) begin
+				nse_t = sp[4] | sp_inc1[4];
+				if (!sp[4] && sp_inc1[4]) pend_stk_err <= 1'b1;
+				sp  <= {sp[5], nse_t, sp_inc1[3:0]};
+				ssh <= (sp_inc1[3:0] != 4'd0) ? stk_ph : 16'd0;
+				ssl <= (sp_inc1[3:0] != 4'd0) ? stk_pl : 16'd0;
+				stk_mem_we = (sp_inc1[3:0] != 4'd0);
+				stk_mem_wa = sp_inc1[3:0];
+				stk_mem_wd = {stk_ph, stk_pl};
+			end
+			else if (stk_pop) begin
+				if (!sp[4] && sp_dec1[4]) pend_stk_err <= 1'b1;
+				sp  <= {(sp[5] | sp_dec1[4]), (sp[4] | sp_dec1[4]), sp_dec1[3:0]};
+				ssh <= stk_rq[31:16];
+				ssl <= stk_rq[15:0];
+				if (stk_pop_do) begin
+					la <= stk_rq[31:16];
+					lc <= stk_rq[15:0];
+				end
+			end
+
+			// Factored AGU MLAB staging muxes (clean 2:1 / 3:1 D-inputs + CE)
+			r_use_dec = (cstate == C_DECODE || cstate == C_AGU2) && dec_ea1_rwr;
+			r_use_mv  = (cstate == C_EXEC) && rw_en && !rw_ind && (rw_dst[5:3] == 3'b010);
+			r_mem_wa  = r_use_dec ? ((cstate == C_AGU2) ? agu2_mode[2:0] : dec_ea1_mode[2:0]) :
+			            r_use_mv  ? rw_dst[2:0] : agu_p_reg[2:0];
+			r_mem_wd  = r_use_dec ? dec_ea1_rnew :
+			            r_use_mv  ? mv_data[15:0] : agu_p_val;
+			n_mem_wa  = (cstate == C_EXEC) ? rw_dst[2:0]   : agu_p_reg[2:0];
+			n_mem_wd  = (cstate == C_EXEC) ? mv_data[15:0] : agu_p_val;
+			m_mem_wa  = n_mem_wa;
+			m_mem_wd  = n_mem_wd;
 		end
 
 		//--------------------------------------------------------------------
