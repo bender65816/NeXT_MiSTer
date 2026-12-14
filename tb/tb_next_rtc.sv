@@ -52,7 +52,8 @@ next_scr #(.CLK_HZ(1000)) dut
 	.boot_sel(boot_sel), .verbose_boot(verbose_boot), .floppy_mounted(floppy_mounted),
 	.sd_lower_mounted(sd_lower_mounted),
 	.timer_ipl7(), .led(), .rom_overlay(),
-	.softint1(), .softint2()
+	.softint1(), .softint2(),
+	.scr2_0_out(), .scr2_3_out()
 );
 
 // one bus write to SCR2 byte 2

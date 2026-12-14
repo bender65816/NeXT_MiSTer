@@ -82,7 +82,11 @@ module next_scr #(
 
 	// soft interrupt levels (INT_SOFT1/INT_SOFT2), level signals
 	output        softint1,
-	output        softint2
+	output        softint2,
+
+	// SCR2 DSP control bytes
+	output  [7:0] scr2_0_out,
+	output  [7:0] scr2_3_out
 );
 
 reg [7:0] scr2_0, scr2_1, scr2_2, scr2_3;
@@ -92,6 +96,8 @@ assign led        = scr2_3[0];
 assign rom_overlay= scr2_3[7];
 assign softint1   = scr2_0[0];
 assign softint2   = scr2_0[1];
+assign scr2_0_out = scr2_0;
+assign scr2_3_out = scr2_3;
 
 //----------------------------------------------------------------------------
 // MC68HC68T1 RTC and NVRAM
