@@ -567,10 +567,40 @@ wire  [5:0] agu2_mode = {(ir[21:20] == 2'b00), ir[21:20], ~ir[10], ir[14:13]};
 
 reg [5:0] rp1_sel;
 always @(*) begin
-	if (ir[23:22] == 2'b01)
+	if (ir[23]) begin
+		if (!ir[15])
+			rp1_sel = (ir[19:18] == 2'd0) ? REG_X0 :
+			          (ir[19:18] == 2'd1) ? REG_X1 :
+			          (ir[19:18] == 2'd2) ? REG_A  : REG_B;
+		else
+			rp1_sel = (ir[17:16] == 2'd0) ? REG_Y0 :
+			          (ir[17:16] == 2'd1) ? REG_Y1 :
+			          (ir[17:16] == 2'd2) ? REG_A  : REG_B;
+	end
+	else if (ir[23:20] == 4'h1) begin
+		case (ir[14] ? ir[17:16] : ir[19:18])
+			2'd0: rp1_sel = ir[14] ? REG_Y0 : REG_X0;
+			2'd1: rp1_sel = ir[14] ? REG_Y1 : REG_X1;
+			2'd2: rp1_sel = REG_A;
+			2'd3: rp1_sel = REG_B;
+		endcase
+	end
+	else if (ir[23:18] == 6'b0100_00) begin
+		case ({ir[19], ir[17:16]})
+			3'd0: rp1_sel = REG_A1;
+			3'd1: rp1_sel = REG_B1;
+			3'd2: rp1_sel = REG_X1;
+			3'd3: rp1_sel = REG_Y1;
+			3'd4, 3'd6: rp1_sel = REG_A;
+			default:    rp1_sel = REG_B;
+		endcase
+	end
+	else if (ir[23:22] == 2'b01)
 		rp1_sel = {1'b0, ir[21:20], ir[18:16]};      // PM_5
 	else if (ir[23:20] == 4'h2)
 		rp1_sel = {1'b0, ir[17:13]};                 // PM_2_2
+	else if (ir[23:17] == 7'b0000_100 && !ir[14])
+		rp1_sel = ir[16] ? REG_B : REG_A;            // PM_0 store A/B
 	else if (ir[23:17] == 7'b0000_010)
 		rp1_sel = (!ir[16] && ir[15]) ? ir[13:8] : ir[5:0]; // MOVEC
 	else if (ir[23:16] == 8'h07)
@@ -1167,9 +1197,10 @@ end
 //----------------------------------------------------------------------------
 // M10K Address & Write Muxes (single shared write bus across P/X/Y/Ext RAMs)
 //----------------------------------------------------------------------------
-reg        wr_p_en, wr_x_en, wr_y_en, wr_wb2_en;
+reg        wr_p_en, wr_x_en, wr_y_en, wr_wb2_en, wr_use_mv;
 reg [15:0] exec_waddr, wb2_y_addr;
-reg [23:0] exec_wdata, wb2_y_data;
+reg [23:0] wb2_y_data;
+wire [23:0] exec_wdata;
 
 wire [15:0] wr_addr = (cstate == C_WB2) ? wb2_addr : exec_waddr;
 wire [23:0] wr_data = (cstate == C_WB2) ? wb2_data : exec_wdata;
@@ -1286,25 +1317,97 @@ wire        use_pp_idx = (ir[23:20] == 4'h0) &&
 wire  [5:0] pp_mux_idx = use_pp_idx ? ((ir[19:17] == 3'b101) ? ir[13:8] : ir[5:0])
                                     : eff_x_rda[5:0];
 (* keep = 1 *) wire [23:0] pp_rd_val = periph_x_read(pp_mux_idx);
-wire [23:0] x_rd_val = (eff_x_rda >= 16'hFFC0)          ? pp_rd_val :
-                       (eff_x_rda < 16'h0100)           ? x_ram_q :
-                       (eff_x_rda < 16'h0200 && omr[2]) ? x_rom_q :
-                       (!ext_mem_en)                    ? 24'd0 :
-                       (dual_ext_rd ? x_ext_latch : ext_ram_q);
-wire [23:0] y_rd_val = y_read_mux(eff_y_rda);
+(* keep = 1 *) wire [23:0] x_rd_val  = (eff_x_rda >= 16'hFFC0)          ? pp_rd_val :
+                                       (eff_x_rda < 16'h0100)           ? x_ram_q :
+                                       (eff_x_rda < 16'h0200 && omr[2]) ? x_rom_q :
+                                       (!ext_mem_en)                    ? 24'd0 :
+                                       (dual_ext_rd ? x_ext_latch : ext_ram_q);
+(* keep = 1 *) wire [23:0] y_rd_val  = y_read_mux(eff_y_rda);
 wire [23:0] p_rd_val = p_read_mux(eff_p_rda);
+
+//----------------------------------------------------------------------------
+// Single Shared Bit-Manipulation Unit & 10:1 Move/Store Data Bus (mv_data)
+//----------------------------------------------------------------------------
+wire [23:0] bop_in         = (ir[15:14] == 2'b11) ? rp1_out[23:0] :
+                             (ir[15:14] == 2'b10) ? (ir[6] ? 24'd0 : pp_rd_val) :
+                                                    (ir[6] ? y_rd_val : x_rd_val);
+wire        bop_tested_bit = (ir[4:0] < 5'd24) ? bop_in[ir[4:0]] : 1'b0;
+wire [23:0] bop_mask       = 24'd1 << ir[4:0];
+wire [23:0] bop_raw        = ir[16] ? (bop_in ^ bop_mask) :
+                             ir[5]  ? (bop_in | bop_mask) :
+                                      (bop_in & ~bop_mask);
+wire [23:0] bop_mod        = (ir[15:14] == 2'b11 && ir[13:8] == REG_SR) ?
+                             {bop_raw[23:1], bop_tested_bit} : bop_raw;
+
+wire        norm_euz_w = (~sr[SR_E]) & sr[SR_U] & (~sr[SR_Z]);
+wire        pm3_hi     = ir[21] && ((ir[20:18] == 3'b001) || (ir[20:17] == 4'b0111));
+wire [15:0] norm_lua16 = (ir[19:17] == 3'b000) ?
+                         (rp1_out[15:0] + (norm_euz_w ? 16'hFFFF : 16'h0001)) : ea2_addr;
+
+reg  [3:0] mv_sel;
+always @(*) begin
+	if (ir[23])
+		mv_sel = 4'd2;
+	else if (ir[23:20] == 4'h1)
+		mv_sel = ea1_is_imm ? 4'd5 : (ir[14] ? 4'd2 : 4'd1);
+	else if (ir[23:21] == 3'b001)
+		mv_sel = ((ir & 24'hFC0000) == 24'h200000) ? 4'd0 : 4'd8;
+	else if (ir[23:22] == 2'b01)
+		mv_sel = ea1_is_imm ? 4'd5 : (ir[19] ? 4'd2 : 4'd1);
+	else case (ir[19:17])
+		3'b000:  mv_sel = 4'd9;
+		3'b001:  mv_sel = 4'd0;
+		3'b010: begin
+			if (ir[16:14] == 3'b001 && ir[7:5] == 3'b000)
+				mv_sel = 4'd9;
+			else if (!ir[16] && ir[7:5] == 3'b101)
+				mv_sel = 4'd0;
+			else if (ir[16] && ir[7:5] == 3'b101)
+				mv_sel = 4'd8;
+			else
+				mv_sel = ea1_is_imm ? 4'd5 : (ir[6] ? 4'd2 : 4'd1);
+		end
+		3'b011:  mv_sel = 4'd3;
+		3'b100: begin
+			if (!ir[14])
+				mv_sel = 4'd7;
+			else if (ir[7:6] == 2'b00)
+				mv_sel = 4'd4;
+			else if (ir[7:6] == 2'b01)
+				mv_sel = ir[15] ? 4'd3 : 4'd4;
+			else
+				mv_sel = ir[15] ? (ea1_is_imm ? 4'd5 : (ir[6] ? 4'd2 : 4'd1)) : 4'd4;
+		end
+		default: mv_sel = 4'd6;
+	endcase
+end
+
+reg [23:0] mv_data_r;
+always @(*) begin
+	case (mv_sel)
+		4'd0:    mv_data_r = rp1_out[23:0];
+		4'd1:    mv_data_r = x_rd_val;
+		4'd2:    mv_data_r = y_rd_val;
+		4'd3:    mv_data_r = p_rd_val;
+		4'd4:    mv_data_r = ir[16] ? 24'd0 : pp_rd_val;
+		4'd5:    mv_data_r = ext_word;
+		4'd6:    mv_data_r = bop_mod;
+		4'd7:    mv_data_r = ir[15] ? reg_y0 : reg_x0;
+		4'd8:    mv_data_r = pm3_hi ? {ir[15:8], 16'd0} : {16'd0, ir[15:8]};
+		default: mv_data_r = {8'd0, norm_lua16};
+	endcase
+end
+(* keep = 1 *) wire [23:0] mv_data = mv_data_r;
+assign exec_wdata = wr_use_mv ? mv_data : rp1_out[23:0];
 
 reg        exec_pp_rd_x;
 reg  [5:0] exec_pp_rd_idx;
 reg        exec_lim_set;
-reg [23:0] bop_mem_val;
-reg        bop_tested_bit;
 
 always @(*) begin : mem_write_decode
-	reg [24:0] rlim1, rlim2;
+	reg [24:0] rlim2;
 	reg [15:0] pm45_a;
-	reg [23:0] b_src, mvp_src;
-	reg  [1:0] pm_sel1, pm_sel2;
+	reg  [1:0] pm_sel2;
 	reg  [2:0] l_reg;
 	reg        is_pm4x;
 
@@ -1312,26 +1415,19 @@ always @(*) begin : mem_write_decode
 	wr_x_en        = 1'b0;
 	wr_y_en        = 1'b0;
 	wr_wb2_en      = 1'b0;
+	wr_use_mv      = 1'b0;
 	exec_waddr     = eff_ea1;
-	exec_wdata     = rp1_out[23:0];
 	wb2_y_addr     = ea2_addr;
 	wb2_y_data     = 24'd0;
 	exec_pp_rd_x   = 1'b0;
 	exec_pp_rd_idx = 6'd0;
 	exec_lim_set   = 1'b0;
-	bop_mem_val    = 24'd0;
-	bop_tested_bit = 1'b0;
 
 	is_pm4x = (ir[23:20] == 4'h4) && !ir[19] && !ir[18];
 	pm45_a  = ir[14] ? eff_ea1 : {10'd0, ir[13:8]};
 
 	if (ir[23]) begin
-		// PM_8: if both X and Y store, X stores in C_EXEC and Y stores in C_WB2
-		pm_sel1 = ir[19:18];
 		pm_sel2 = ir[17:16];
-		rlim1 = (pm_sel1 == 2'd0) ? {1'b0, reg_x0} :
-		        (pm_sel1 == 2'd1) ? {1'b0, reg_x1} :
-		        (pm_sel1 == 2'd2) ? lim_a_w : lim_b_w;
 		rlim2 = (pm_sel2 == 2'd0) ? {1'b0, reg_y0} :
 		        (pm_sel2 == 2'd1) ? {1'b0, reg_y1} :
 		        (pm_sel2 == 2'd2) ? lim_a_w : lim_b_w;
@@ -1340,8 +1436,7 @@ always @(*) begin : mem_write_decode
 		if (!ir[15]) begin
 			wr_x_en      = 1'b1;
 			exec_waddr   = eff_ea1;
-			exec_wdata   = rlim1[23:0];
-			exec_lim_set = exec_lim_set | rlim1[24];
+			exec_lim_set = rp1_out[24];
 			if (!ir[22]) begin
 				wr_wb2_en    = 1'b1;
 				exec_lim_set = exec_lim_set | rlim2[24];
@@ -1350,65 +1445,39 @@ always @(*) begin : mem_write_decode
 		else if (!ir[22]) begin
 			wr_y_en      = 1'b1;
 			exec_waddr   = ea2_addr;
-			exec_wdata   = rlim2[23:0];
-			exec_lim_set = exec_lim_set | rlim2[24];
+			exec_lim_set = rp1_out[24];
 		end
 	end
 	else if (ir[23:20] == 4'h1) begin
-		// PM_1 (note S2->D2 always reads A or B too)
-		pm_sel1 = ir[14] ? ir[17:16] : ir[19:18];
-		rlim1 = (pm_sel1 == 2'd0) ? {1'b0, (ir[14] ? reg_y0 : reg_x0)} :
-		        (pm_sel1 == 2'd1) ? {1'b0, (ir[14] ? reg_y1 : reg_x1)} :
-		        (pm_sel1 == 2'd2) ? lim_a_w : lim_b_w;
-		rlim2 = (ir[14] ? ir[19] : ir[17]) ? lim_b_w : lim_a_w;
-		exec_lim_set = rlim2[24];
-		exec_wdata   = rlim1[23:0];
+		exec_lim_set = (ir[14] ? ir[19] : ir[17]) ? lim_b_w[24] : lim_a_w[24];
 		if (!ir[15]) begin
-			exec_lim_set = exec_lim_set | rlim1[24];
+			exec_lim_set = exec_lim_set | rp1_out[24];
 			wr_x_en      = !ir[14];
 			wr_y_en      =  ir[14];
 		end
 	end
 	else if (is_pm4x) begin
-		// PM_4x (L: 48-bit move: X stores in C_EXEC, Y stores in C_WB2)
 		exec_waddr = pm45_a;
 		wb2_y_addr = pm45_a;
 		l_reg      = {ir[19], ir[17:16]};
 		if (!ir[15]) begin
-			wr_x_en   = 1'b1;
-			wr_wb2_en = 1'b1;
+			wr_x_en      = 1'b1;
+			wr_wb2_en    = 1'b1;
+			exec_lim_set = rp1_out[24];
 			case (l_reg)
-				3'd0: begin exec_wdata = reg_a1; wb2_y_data = reg_a0; end
-				3'd1: begin exec_wdata = reg_b1; wb2_y_data = reg_b0; end
-				3'd2: begin exec_wdata = reg_x1; wb2_y_data = reg_x0; end
-				3'd3: begin exec_wdata = reg_y1; wb2_y_data = reg_y0; end
-				3'd4: begin
-					exec_lim_set = lim_a_w[24];
-					exec_wdata   = lim_a_w[23:0];
-					wb2_y_data   = lim_a_w[24] ? (lim_a_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_a0;
-				end
-				3'd5: begin
-					exec_lim_set = lim_b_w[24];
-					exec_wdata   = lim_b_w[23:0];
-					wb2_y_data   = lim_b_w[24] ? (lim_b_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_b0;
-				end
-				3'd6: begin
-					exec_lim_set = lim_a_w[24] | lim_b_w[24];
-					exec_wdata   = lim_a_w[23:0];
-					wb2_y_data   = lim_b_w[23:0];
-				end
-				3'd7: begin
-					exec_lim_set = lim_b_w[24] | lim_a_w[24];
-					exec_wdata   = lim_b_w[23:0];
-					wb2_y_data   = lim_a_w[23:0];
-				end
+				3'd0: wb2_y_data = reg_a0;
+				3'd1: wb2_y_data = reg_b0;
+				3'd2: wb2_y_data = reg_x0;
+				3'd3: wb2_y_data = reg_y0;
+				3'd4: wb2_y_data = lim_a_w[24] ? (lim_a_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_a0;
+				3'd5: wb2_y_data = lim_b_w[24] ? (lim_b_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_b0;
+				3'd6: begin exec_lim_set = exec_lim_set | lim_b_w[24]; wb2_y_data = lim_b_w[23:0]; end
+				3'd7: begin exec_lim_set = exec_lim_set | lim_a_w[24]; wb2_y_data = lim_a_w[23:0]; end
 			endcase
 		end
 	end
 	else if (ir[23:22] == 2'b01) begin
-		// PM_5
 		exec_waddr = pm45_a;
-		exec_wdata = rp1_out[23:0];
 		if (!ir[15]) begin
 			exec_lim_set = rp1_out[24];
 			wr_x_en      = !ir[19];
@@ -1417,7 +1486,6 @@ always @(*) begin : mem_write_decode
 	end
 	else if (ir[23:20] == 4'h2 && (ir & 24'hFC0000) == 24'h200000 &&
 	         (ir & 24'hFFFF00) != 24'h200000 && (ir & 24'hFFE000) != 24'h204000) begin
-		// PM_2_2 reg-to-reg
 		exec_lim_set = rp1_out[24];
 	end
 	else if (ir[23:20] == 4'h0) begin
@@ -1430,7 +1498,6 @@ always @(*) begin : mem_write_decode
 				else if (ir[16] && !ir[7] && ir[5] && !ir[15]) begin
 					exec_lim_set = rp1_out[24];
 					exec_waddr   = pm45_a;
-					exec_wdata   = rp1_out[23:0];
 					wr_x_en      = !ir[6];
 					wr_y_en      =  ir[6];
 				end
@@ -1443,14 +1510,11 @@ always @(*) begin : mem_write_decode
 					exec_lim_set = rp1_out[24];
 					wr_p_en      = 1'b1;
 					exec_waddr   = pm45_a;
-					exec_wdata   = rp1_out[23:0];
 				end
 			end
 			3'b100: begin
 				if (!ir[14]) begin // PM_0: A/B -> X/Y:ea
-					rlim1        = ir[16] ? lim_b_w : lim_a_w;
-					exec_lim_set = rlim1[24];
-					exec_wdata   = rlim1[23:0];
+					exec_lim_set = rp1_out[24];
 					wr_x_en      = !ir[15];
 					wr_y_en      =  ir[15];
 				end
@@ -1458,7 +1522,6 @@ always @(*) begin : mem_write_decode
 					if (ir[15]) begin
 						exec_lim_set = rp1_out[24];
 						exec_waddr   = {10'h3FF, ir[5:0]};
-						exec_wdata   = rp1_out[23:0];
 						wr_x_en      = !ir[16];
 						wr_y_en      =  ir[16];
 					end
@@ -1468,9 +1531,9 @@ always @(*) begin : mem_write_decode
 					end
 				end
 				else if (ir[7:6] == 2'b01) begin // MOVEP_1
+					wr_use_mv = 1'b1;
 					if (ir[15]) begin
 						exec_waddr = {10'h3FF, ir[5:0]};
-						exec_wdata = p_rd_val;
 						wr_x_en    = !ir[16];
 						wr_y_en    =  ir[16];
 					end
@@ -1478,21 +1541,18 @@ always @(*) begin : mem_write_decode
 						exec_pp_rd_x   = !ir[16];
 						exec_pp_rd_idx = ir[5:0];
 						wr_p_en        = 1'b1;
-						exec_wdata     = ir[16] ? 24'd0 : pp_rd_val;
 					end
 				end
 				else if (ir[7]) begin // MOVEP_23
+					wr_use_mv = 1'b1;
 					if (ir[15]) begin
-						mvp_src    = ea1_is_imm ? ext_word : (ir[6] ? y_rd_val : x_rd_val);
 						exec_waddr = {10'h3FF, ir[5:0]};
-						exec_wdata = mvp_src;
 						wr_x_en    = !ir[16];
 						wr_y_en    =  ir[16];
 					end
 					else begin
 						exec_pp_rd_x   = !ir[16];
 						exec_pp_rd_idx = ir[5:0];
-						exec_wdata     = ir[16] ? 24'd0 : pp_rd_val;
 						wr_x_en        = !ir[6];
 						wr_y_en        =  ir[6];
 					end
@@ -1500,30 +1560,20 @@ always @(*) begin : mem_write_decode
 			end
 			3'b101: begin
 				if (ir[15:14] != 2'b11) begin
+					wr_use_mv  = 1'b1;
 					exec_waddr = (ir[15:14] == 2'b00) ? {10'd0, ir[13:8]} :
 					             (ir[15:14] == 2'b10) ? {10'h3FF, ir[13:8]} : eff_ea1;
 					if (ir[15:14] == 2'b10) begin
 						exec_pp_rd_x   = !ir[6];
 						exec_pp_rd_idx = ir[13:8];
-						b_src = ir[6] ? 24'd0 : pp_rd_val;
 					end
-					else begin
-						b_src = ir[6] ? y_rd_val : x_rd_val;
-					end
-					bop_mem_val    = b_src;
-					bop_tested_bit = (ir[4:0] < 5'd24) ? b_src[ir[4:0]] : 1'b0;
 					if (!ir[7] && !(ir[16] && ir[5])) begin // BCLR / BSET / BCHG
-						exec_wdata = ir[16] ? (b_src ^ (24'd1 << ir[4:0])) :
-						             ir[5]  ? (b_src | (24'd1 << ir[4:0])) :
-						                      (b_src & ~(24'd1 << ir[4:0]));
 						wr_x_en = !ir[6];
 						wr_y_en =  ir[6];
 					end
 				end
 				else if (ir[7:6] == 2'b00 || ir[7:6] == 2'b01) begin // Jxxx/Bxxx reg
-					exec_lim_set   = rp1_out[24];
-					bop_mem_val    = rp1_out[23:0];
-					bop_tested_bit = (ir[4:0] < 5'd24) ? rp1_out[ir[4:0]] : 1'b0;
+					exec_lim_set = rp1_out[24];
 				end
 			end
 			default: ;
@@ -1638,19 +1688,19 @@ always @(posedge clk) begin : main_seq
 	reg [23:0] h_tx_word, mv_val;
 	reg [15:0] next_pc, next_sr, jmp_tgt, do_cnt;
 	reg        pc_jumped, is_call_vec, is_jmp_vec, go_stk2;
-	reg [55:0] acc_a_in, acc_b_in, next_a, next_b;
-	reg        wr_a, wr_b;
+	reg [55:0] acc_a_in, acc_b_in, cur_acc, oth_acc, mv_acc56;
+	reg        mv_acc_en, mv_acc_b, x_acc_en, x_acc_b, alu_acc_en;
+	reg  [2:0] mv_acc_mode;
 	reg [73:0] alu_out;
 	reg  [1:0] p_s1, alu_spec;
 	reg  [2:0] l_sel;
 	reg  [5:0] r_dst, r_src;
-	reg        b_cond, norm_e, norm_euz, nse_t, is_par_alu;
+	reg        b_cond, nse_t, is_par_alu;
 	reg        rw_en, rw_ind, stk_mem_we;
 	reg        r_mem_we, n_mem_we, m_mem_we;
 	reg  [2:0] r_mem_wa, n_mem_wa, m_mem_wa;
 	reg [15:0] r_mem_wd, n_mem_wd, m_mem_wd;
 	reg  [5:0] rw_dst;
-	reg [23:0] rw_val;
 	reg  [1:0] stk_op;
 	reg [15:0] stk_ph, stk_pl;
 	reg  [3:0] stk_mem_wa;
@@ -1667,7 +1717,6 @@ always @(posedge clk) begin : main_seq
 	rw_en           = 1'b0;
 	rw_ind          = 1'b0;
 	rw_dst          = 6'd0;
-	rw_val          = 24'd0;
 	stk_op          = 2'd0;
 	stk_ph          = 16'd0;
 	stk_pl          = 16'd0;
@@ -2160,10 +2209,13 @@ always @(posedge clk) begin : main_seq
 
 					acc_a_in    = {reg_a2, reg_a1, reg_a0};
 					acc_b_in    = {reg_b2, reg_b1, reg_b0};
-					next_a      = acc_a_in;
-					next_b      = acc_b_in;
-					wr_a        = 1'b0;
-					wr_b        = 1'b0;
+					mv_acc_en   = 1'b0;
+					mv_acc_b    = 1'b0;
+					mv_acc_mode = 3'd0;
+					x_acc_en    = 1'b0;
+					x_acc_b     = 1'b0;
+					alu_acc_en  = 1'b0;
+					mv_val      = reg_x0;
 					next_sr     = sr;
 					if (exec_lim_set) next_sr[SR_L] = 1'b1;
 					next_pc     = pc + {14'd0, inst_len};
@@ -2187,25 +2239,19 @@ always @(posedge clk) begin : main_seq
 					alu_out = exec_alu(alu_spec, ir[7:0], acc_a_in, acc_b_in,
 					                   reg_x1, reg_x0, reg_y1, reg_y0, prod56, next_sr);
 					if (is_par_alu || (alu_spec != 2'd0)) begin
-						next_sr = alu_out[15:0];
-						if (alu_out[73]) begin
-							if (alu_out[72]) begin wr_b = 1'b1; next_b = alu_out[71:16]; end
-							else             begin wr_a = 1'b1; next_a = alu_out[71:16]; end
-						end
+						next_sr    = alu_out[15:0];
+						alu_acc_en = alu_out[73];
 					end
 					sr <= next_sr;
 
 					if (is_par_alu) begin
-						// Parallel Move register destinations (override ALU if targeting same reg)
 						if (ir[23]) begin
 							// PM_8
 							if (ir[15]) begin
-								mv_val = x_rd_val;
 								case (ir[19:18])
-									2'd0: reg_x0 <= mv_val;
-									2'd1: reg_x1 <= mv_val;
-									2'd2: begin wr_a = 1'b1; next_a = {{8{mv_val[23]}}, mv_val, 24'd0}; end
-									2'd3: begin wr_b = 1'b1; next_b = {{8{mv_val[23]}}, mv_val, 24'd0}; end
+									2'd0: reg_x0 <= x_rd_val;
+									2'd1: reg_x1 <= x_rd_val;
+									default: begin x_acc_en = 1'b1; x_acc_b = ir[18]; end
 								endcase
 							end
 							if (ir[22]) begin
@@ -2215,7 +2261,6 @@ always @(posedge clk) begin : main_seq
 								rw_dst = (p_s1 == 2'd0) ? REG_Y0 :
 								         (p_s1 == 2'd1) ? REG_Y1 :
 								         (p_s1 == 2'd2) ? REG_A  : REG_B;
-								rw_val = y_rd_val;
 							end
 						end
 						else if (ir[23:20] == 4'h0) begin
@@ -2223,7 +2268,6 @@ always @(posedge clk) begin : main_seq
 							rw_en  = 1'b1;
 							rw_ind = 1'b0;
 							rw_dst = ir[16] ? REG_B : REG_A;
-							rw_val = ir[15] ? reg_y0 : reg_x0;
 						end
 						else if (ir[23:20] == 4'h1) begin
 							// PM_1: S2->D2 (always), plus optional X/Y/# -> D1
@@ -2241,7 +2285,6 @@ always @(posedge clk) begin : main_seq
 								rw_dst = (p_s1 == 2'd0) ? (ir[14] ? REG_Y0 : REG_X0) :
 								         (p_s1 == 2'd1) ? (ir[14] ? REG_Y1 : REG_X1) :
 								         (p_s1 == 2'd2) ? REG_A : REG_B;
-								rw_val = ea1_is_imm ? ext_word : (ir[14] ? y_rd_val : x_rd_val);
 							end
 						end
 						else if (ir[23:21] == 3'b001) begin
@@ -2253,18 +2296,12 @@ always @(posedge clk) begin : main_seq
 								rw_en  = 1'b1;
 								rw_ind = 1'b1;
 								rw_dst = {1'b0, ir[12:8]};
-								rw_val = rp1_out[23:0];
 							end
 							else begin
 								// PM_3: #xx -> D
-								r_dst  = {1'b0, ir[20:16]};
 								rw_en  = 1'b1;
 								rw_ind = 1'b1;
-								rw_dst = r_dst;
-								rw_val = (r_dst == REG_X0 || r_dst == REG_X1 ||
-								          r_dst == REG_Y0 || r_dst == REG_Y1 ||
-								          r_dst == REG_A  || r_dst == REG_B)
-								         ? {ir[15:8], 16'd0} : {16'd0, ir[15:8]};
+								rw_dst = {1'b0, ir[20:16]};
 							end
 						end
 						else if (ir[23:20] == 4'h4 && !ir[19] && !ir[18]) begin
@@ -2272,19 +2309,19 @@ always @(posedge clk) begin : main_seq
 							if (ir[15]) begin
 								l_sel = {ir[19], ir[17:16]};
 								case (l_sel)
-									3'd0: begin wr_a = 1'b1; next_a = {next_a[55:48], x_rd_val, y_rd_val}; end
-									3'd1: begin wr_b = 1'b1; next_b = {next_b[55:48], x_rd_val, y_rd_val}; end
 									3'd2: begin reg_x1 <= x_rd_val; reg_x0 <= y_rd_val; end
 									3'd3: begin reg_y1 <= x_rd_val; reg_y0 <= y_rd_val; end
-									3'd4: begin wr_a = 1'b1; next_a = {{8{x_rd_val[23]}}, x_rd_val, y_rd_val}; end
-									3'd5: begin wr_b = 1'b1; next_b = {{8{x_rd_val[23]}}, x_rd_val, y_rd_val}; end
-									3'd6: begin
-										wr_a = 1'b1; next_a = {{8{x_rd_val[23]}}, x_rd_val, 24'd0};
-										wr_b = 1'b1; next_b = {{8{y_rd_val[23]}}, y_rd_val, 24'd0};
+									3'd0, 3'd1, 3'd4, 3'd5: begin
+										mv_acc_en   = 1'b1;
+										mv_acc_b    = l_sel[0];
+										mv_acc_mode = 3'd4;
 									end
-									3'd7: begin
-										wr_b = 1'b1; next_b = {{8{x_rd_val[23]}}, x_rd_val, 24'd0};
-										wr_a = 1'b1; next_a = {{8{y_rd_val[23]}}, y_rd_val, 24'd0};
+									default: begin // 3'd6 (AB) or 3'd7 (BA)
+										x_acc_en    = 1'b1;
+										x_acc_b     = l_sel[0];
+										mv_acc_en   = 1'b1;
+										mv_acc_b    = ~l_sel[0];
+										mv_acc_mode = 3'd5;
 									end
 								endcase
 							end
@@ -2295,7 +2332,6 @@ always @(posedge clk) begin : main_seq
 								rw_en  = 1'b1;
 								rw_ind = 1'b1;
 								rw_dst = {1'b0, ir[21:20], ir[18:16]};
-								rw_val = ea1_is_imm ? ext_word : (ir[19] ? y_rd_val : x_rd_val);
 							end
 						end
 					end
@@ -2364,22 +2400,22 @@ always @(posedge clk) begin : main_seq
 										default: ;
 									endcase
 								end
-								else if (alu_spec == 2'd2) begin // NORM Rn,D (Rn adjust via single write port)
-									norm_e   = sr[SR_E];
-									norm_euz = (~sr[SR_E]) & sr[SR_U] & (~sr[SR_Z]);
-									if (norm_euz || norm_e) begin
+								else if (alu_spec == 2'd2) begin // NORM Rn,D
+									if (norm_euz_w || sr[SR_E]) begin
 										rw_en  = 1'b1;
 										rw_ind = 1'b0;
 										rw_dst = {3'b010, ir[10:8]};
-										rw_val = {8'd0, rp1_out[15:0] + (norm_euz ? 16'hFFFF : 16'h0001)};
 									end
 								end
 							end
 
 							3'b001: begin // Tcc
 								if (eval_cc(ir[15:12], sr)) begin
-									if (ir[6:3] == 4'h0)      begin wr_a = 1'b1; next_a = acc_b_in; end
-									else if (ir[6:3] == 4'h1) begin wr_b = 1'b1; next_b = acc_a_in; end
+									if (ir[6:3] == 4'h0 || ir[6:3] == 4'h1) begin
+										mv_acc_en   = 1'b1;
+										mv_acc_b    = ir[3];
+										mv_acc_mode = 3'd6;
+									end
 									else if (ir[6]) begin
 										case (ir[5:4])
 											2'd0: mv_val = reg_x0;
@@ -2387,14 +2423,14 @@ always @(posedge clk) begin : main_seq
 											2'd2: mv_val = reg_x1;
 											2'd3: mv_val = reg_y1;
 										endcase
-										if (ir[3]) begin wr_b = 1'b1; next_b = {{8{mv_val[23]}}, mv_val, 24'd0}; end
-										else       begin wr_a = 1'b1; next_a = {{8{mv_val[23]}}, mv_val, 24'd0}; end
+										mv_acc_en   = 1'b1;
+										mv_acc_b    = ir[3];
+										mv_acc_mode = 3'd7;
 									end
 									if (ir[16]) begin
 										rw_en  = 1'b1;
 										rw_ind = 1'b1;
 										rw_dst = {3'b010, ir[2:0]};
-										rw_val = {8'd0, rp1_out[15:0]};
 									end
 								end
 							end
@@ -2404,7 +2440,6 @@ always @(posedge clk) begin : main_seq
 									rw_en  = 1'b1;
 									rw_ind = 1'b1;
 									rw_dst = {2'b01, ir[3], ir[2:0]};
-									rw_val = {8'd0, ea2_addr};
 								end
 								else if (!ir[16] && ir[7:5] == 3'b101) begin // MOVEC reg
 									r_src  = ir[15] ? ir[13:8] : ir[5:0];
@@ -2414,20 +2449,17 @@ always @(posedge clk) begin : main_seq
 									rw_en  = 1'b1;
 									rw_ind = 1'b1;
 									rw_dst = r_dst;
-									rw_val = rp1_out[23:0];
 								end
 								else if (ir[16] && ir[7:5] == 3'b101) begin // MOVEC #xx, D1
 									rw_en  = 1'b1;
 									rw_ind = 1'b1;
 									rw_dst = ir[5:0];
-									rw_val = {16'd0, ir[15:8]};
 								end
 								else if (ir[16] && !ir[7] && ir[5]) begin // MOVEC aa / ea
 									if (ir[15]) begin
 										rw_en  = 1'b1;
 										rw_ind = 1'b1;
 										rw_dst = ir[5:0];
-										rw_val = ea1_is_imm ? ext_word : (ir[6] ? y_rd_val : x_rd_val);
 									end
 									else if (ir[5:0] == REG_SSH) begin
 										stk_op = 2'd2;
@@ -2441,10 +2473,8 @@ always @(posedge clk) begin : main_seq
 										do_cnt = {4'd0, ir[3:0], ir[15:8]};
 									else if (ir[15:14] == 2'b11)
 										do_cnt = rp1_out[15:0];
-									else begin
-										mv_val = ir[6] ? y_rd_val : x_rd_val;
-										do_cnt = mv_val[15:0];
-									end
+									else
+										do_cnt = ir[6] ? y_rd_val[15:0] : x_rd_val[15:0];
 
 									if (!ir[5]) begin // DO
 										stk_op    = 2'd1;
@@ -2469,7 +2499,6 @@ always @(posedge clk) begin : main_seq
 										rw_en  = 1'b1;
 										rw_ind = 1'b1;
 										rw_dst = ir[5:0];
-										rw_val = p_rd_val;
 									end
 									else if (ir[5:0] == REG_SSH) begin
 										stk_op = 2'd2;
@@ -2483,7 +2512,6 @@ always @(posedge clk) begin : main_seq
 										rw_en  = 1'b1;
 										rw_ind = 1'b1;
 										rw_dst = ir[13:8];
-										rw_val = ir[16] ? 24'd0 : pp_rd_val;
 									end
 									else if (ir[13:8] == REG_SSH) begin
 										stk_op = 2'd2;
@@ -2517,14 +2545,9 @@ always @(posedge clk) begin : main_seq
 								end
 								else if (ir[7:6] == 2'b01) begin // BCLR / BSET / BCHG / BTST reg
 									if (!(ir[16] && ir[5])) begin
-										mv_val = ir[16] ? (bop_mem_val ^ (24'd1 << ir[4:0])) :
-										         ir[5]  ? (bop_mem_val | (24'd1 << ir[4:0])) :
-										                  (bop_mem_val & ~(24'd1 << ir[4:0]));
-										if (ir[13:8] == REG_SR) mv_val[SR_C] = bop_tested_bit;
 										rw_en  = 1'b1;
 										rw_ind = 1'b0;
 										rw_dst = ir[13:8];
-										rw_val = mv_val;
 									end
 									sr[SR_C] <= bop_tested_bit;
 								end
@@ -2572,40 +2595,64 @@ always @(posedge clk) begin : main_seq
 					end
 
 					if (rw_en) begin
-						cpu_write_reg(rw_dst, rw_val, rw_ind);
-						case (rw_dst)
-							REG_A0: begin wr_a = 1'b1; next_a[23:0]  = rw_val; end
-							REG_B0: begin wr_b = 1'b1; next_b[23:0]  = rw_val; end
-							REG_A2: begin wr_a = 1'b1; next_a[55:48] = rw_val[7:0]; end
-							REG_B2: begin wr_b = 1'b1; next_b[55:48] = rw_val[7:0]; end
-							REG_A1: begin wr_a = 1'b1; next_a[47:24] = rw_val; end
-							REG_B1: begin wr_b = 1'b1; next_b[47:24] = rw_val; end
-							REG_A:  begin wr_a = 1'b1; next_a = {{8{rw_val[23]}}, rw_val, 24'd0}; end
-							REG_B:  begin wr_b = 1'b1; next_b = {{8{rw_val[23]}}, rw_val, 24'd0}; end
-							REG_SP: begin stk2_mode <= 2'd2; go_stk2 = 1'b1; end
-							REG_SSH: begin stk2_mode <= 2'd3; go_stk2 = 1'b1; end
-							REG_SSL: begin
-								stk_mem_we = (sp[3:0] != 4'd0);
-								stk_mem_wa = sp[3:0];
-								stk_mem_wd = {ssh, rw_val[15:0]};
-							end
-							default: ;
-						endcase
+						cpu_write_reg(rw_dst, mv_data, rw_ind);
+						if (rw_dst[5:3] == 3'b001) begin
+							mv_acc_en = 1'b1;
+							mv_acc_b  = rw_dst[0];
+							case (rw_dst[2:1])
+								2'd0: mv_acc_mode = 3'd2; // A0 / B0
+								2'd1: mv_acc_mode = 3'd3; // A2 / B2
+								2'd2: mv_acc_mode = 3'd1; // A1 / B1
+								2'd3: mv_acc_mode = 3'd0; // A  / B
+							endcase
+						end
+						else if (rw_dst == REG_SP) begin
+							stk2_mode <= 2'd2;
+							go_stk2   = 1'b1;
+						end
+						else if (rw_dst == REG_SSH) begin
+							stk2_mode <= 2'd3;
+							go_stk2   = 1'b1;
+						end
+						else if (rw_dst == REG_SSL) begin
+							stk_mem_we = (sp[3:0] != 4'd0);
+							stk_mem_wa = sp[3:0];
+							stk_mem_wd = {ssh, mv_data[15:0]};
+						end
 						if (!rw_ind) begin
 							if (rw_dst[5:3] == 3'b010) begin
-								r_mem_we = 1'b1; r_mem_wa = rw_dst[2:0]; r_mem_wd = rw_val[15:0];
+								r_mem_we = 1'b1; r_mem_wa = rw_dst[2:0]; r_mem_wd = mv_data[15:0];
 							end
 							else if (rw_dst[5:3] == 3'b011) begin
-								n_mem_we = 1'b1; n_mem_wa = rw_dst[2:0]; n_mem_wd = rw_val[15:0];
+								n_mem_we = 1'b1; n_mem_wa = rw_dst[2:0]; n_mem_wd = mv_data[15:0];
 							end
 							else if (rw_dst[5:3] == 3'b100) begin
-								m_mem_we = 1'b1; m_mem_wa = rw_dst[2:0]; m_mem_wd = rw_val[15:0];
+								m_mem_we = 1'b1; m_mem_wa = rw_dst[2:0]; m_mem_wd = mv_data[15:0];
 							end
 						end
 					end
 
-					if (wr_a) {reg_a2, reg_a1, reg_a0} <= next_a;
-					if (wr_b) {reg_b2, reg_b1, reg_b0} <= next_b;
+					// Single shared 56-bit Move-to-Accumulator formatter
+					cur_acc = mv_acc_b ? acc_b_in : acc_a_in;
+					oth_acc = mv_acc_b ? acc_a_in : acc_b_in;
+					case (mv_acc_mode)
+						3'd0:    mv_acc56 = {{8{mv_data[23]}}, mv_data, 24'd0};
+						3'd1:    mv_acc56 = {cur_acc[55:48], mv_data, cur_acc[23:0]};
+						3'd2:    mv_acc56 = {cur_acc[55:48], cur_acc[47:24], mv_data};
+						3'd3:    mv_acc56 = {mv_data[7:0], cur_acc[47:0]};
+						3'd4:    mv_acc56 = {(ir[19] ? {8{x_rd_val[23]}} : cur_acc[55:48]), x_rd_val, y_rd_val};
+						3'd5:    mv_acc56 = {{8{y_rd_val[23]}}, y_rd_val, 24'd0};
+						3'd6:    mv_acc56 = oth_acc;
+						default: mv_acc56 = {{8{mv_val[23]}}, mv_val, 24'd0};
+					endcase
+
+					if (mv_acc_en && !mv_acc_b)          {reg_a2, reg_a1, reg_a0} <= mv_acc56;
+					else if (x_acc_en && !x_acc_b)       {reg_a2, reg_a1, reg_a0} <= {{8{x_rd_val[23]}}, x_rd_val, 24'd0};
+					else if (alu_acc_en && !alu_out[72]) {reg_a2, reg_a1, reg_a0} <= alu_out[71:16];
+
+					if (mv_acc_en && mv_acc_b)           {reg_b2, reg_b1, reg_b0} <= mv_acc56;
+					else if (x_acc_en && x_acc_b)        {reg_b2, reg_b1, reg_b0} <= {{8{x_rd_val[23]}}, x_rd_val, 24'd0};
+					else if (alu_acc_en && alu_out[72])  {reg_b2, reg_b1, reg_b0} <= alu_out[71:16];
 
 					//--------------------------------------------------------
 					// Post-Execute PC, Subroutine Stack, REP, DO & Interrupts

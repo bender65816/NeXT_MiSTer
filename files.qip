@@ -53,9 +53,7 @@ if {[info exists ::env(NEXT_EXCEPTION_DIAG)]
 if {[info exists ::env(NEXT_FIT_QUADRA)] && $::env(NEXT_FIT_QUADRA) eq "1"} {
 	set_global_assignment -name OPTIMIZATION_MODE BALANCED
 	set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED
-	set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 	set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION OFF
-	set_global_assignment -name ALM_REGISTER_PACKING_EFFORT HIGH
 	set_global_assignment -name FITTER_AGGRESSIVE_ROUTABILITY_OPTIMIZATION ALWAYS
 	# NEXT_SEED=<n> walks the fitter seed: at 94% ALMs a netlist change can
 	# fail to route on one seed and close on the next (MacQuadra800 keeps a
