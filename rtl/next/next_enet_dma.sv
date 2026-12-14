@@ -107,9 +107,8 @@ localparam CSR_ENABLE = 0, CSR_SUPDATE = 1, CSR_COMPLETE = 3, CSR_BUSEXC = 4;
 
 reg  [7:0] tx_csr, rx_csr;
 reg [31:0] tx_next, tx_limit, tx_start, tx_stop;
-reg [31:0] tx_snext, tx_slimit, tx_sstart, tx_sstop;
 reg [31:0] rx_next, rx_limit, rx_start, rx_stop;
-reg [31:0] rx_snext, rx_slimit, rx_sstart, rx_sstop;
+reg [31:0] rx_slimit;
 
 assign int_en_tx_dma = tx_csr[CSR_COMPLETE];
 assign int_en_rx_dma = rx_csr[CSR_COMPLETE];
@@ -121,13 +120,14 @@ wire [31:0] tx_limit_addr = tx_limit & 32'h3FFFFFFF;
 // register read mux
 //----------------------------------------------------------------------------
 
-wire is_mb    = (addr[14:4] == 11'h600);       // 0x6000-0x600F
-wire is_txcsr = (addr[14:2] == 13'h044);       // 0x0110-0x0113
-wire is_rxcsr = (addr[14:2] == 13'h054);       // 0x0150-0x0153
-wire is_txptr = (addr[14:5] == 10'h208);       // 0x4100-0x411F
-wire is_rxptr = (addr[14:5] == 10'h20A);       // 0x4140-0x415F
-wire is_txini = (addr[14:2] == 13'h10C4);      // 0x4310-0x4313
-wire is_rxini = (addr[14:2] == 13'h10D4);      // 0x4350-0x4353
+wire is_mb     = (addr[14:4] == 11'h600);      // 0x6000-0x600F
+wire is_txcsr  = (addr[14:2] == 13'h044);      // 0x0110-0x0113
+wire is_rxcsr  = (addr[14:2] == 13'h054);      // 0x0150-0x0153
+wire is_txptr  = (addr[14:4] == 11'h411);      // 0x4110-0x411F
+wire is_rxslim = (addr[14:2] == 13'h1051);     // 0x4144-0x4147
+wire is_rxptr  = (addr[14:4] == 11'h415);      // 0x4150-0x415F
+wire is_txini  = (addr[14:2] == 13'h10C4);     // 0x4310-0x4313
+wire is_rxini  = (addr[14:2] == 13'h10D4);     // 0x4350-0x4353
 
 // MB8795 byte read
 `define MB_READ(a) ( \
@@ -144,31 +144,24 @@ wire is_rxini = (addr[14:2] == 13'h10D4);      // 0x4350-0x4353
 	((a) == 4'hC) ? mac4 : \
 	((a) == 4'hD) ? mac5 : 8'h00 )
 
-// pointer register long read (word offset addr[4:2] within the group)
+// pointer register long read (word offset addr[3:2] within the active group)
 wire [31:0] tx_ptr_q =
-	(addr[4:2] == 3'd0) ? tx_snext :
-	(addr[4:2] == 3'd1) ? tx_slimit :
-	(addr[4:2] == 3'd2) ? tx_sstart :
-	(addr[4:2] == 3'd3) ? tx_sstop :
-	(addr[4:2] == 3'd4) ? tx_next :
-	(addr[4:2] == 3'd5) ? tx_limit :
-	(addr[4:2] == 3'd6) ? tx_start : tx_stop;
+	(addr[3:2] == 2'd0) ? tx_next :
+	(addr[3:2] == 2'd1) ? tx_limit :
+	(addr[3:2] == 2'd2) ? tx_start : tx_stop;
 
 wire [31:0] rx_ptr_q =
-	(addr[4:2] == 3'd0) ? rx_snext :
-	(addr[4:2] == 3'd1) ? rx_slimit :
-	(addr[4:2] == 3'd2) ? rx_sstart :
-	(addr[4:2] == 3'd3) ? rx_sstop :
-	(addr[4:2] == 3'd4) ? rx_next :
-	(addr[4:2] == 3'd5) ? rx_limit :
-	(addr[4:2] == 3'd6) ? rx_start : rx_stop;
+	(addr[3:2] == 2'd0) ? rx_next :
+	(addr[3:2] == 2'd1) ? rx_limit :
+	(addr[3:2] == 2'd2) ? rx_start : rx_stop;
 
-wire [31:0] long_q = is_txcsr ? {tx_csr, 24'h000000} :
-                     is_rxcsr ? {rx_csr, 24'h000000} :
-                     is_txptr ? tx_ptr_q :
-                     is_rxptr ? rx_ptr_q :
-                     is_txini ? tx_next :
-                     is_rxini ? rx_next : 32'h00000000;
+wire [31:0] long_q = is_txcsr  ? {tx_csr, 24'h000000} :
+                     is_rxcsr  ? {rx_csr, 24'h000000} :
+                     is_txptr  ? tx_ptr_q :
+                     is_rxslim ? rx_slimit :
+                     is_rxptr  ? rx_ptr_q :
+                     is_txini  ? tx_next :
+                     is_rxini  ? rx_next : 32'h00000000;
 
 assign rdata = is_mb ? {`MB_READ({addr[3:1], 1'b0}), `MB_READ({addr[3:1], 1'b1})} :
                (addr[1] ? long_q[15:0] : long_q[31:16]);
@@ -191,18 +184,27 @@ reg [11:0] tx_len;               // bytes gathered from memory
 reg [11:0] rx_len;               // bytes pending delivery to memory
 reg [11:0] rx_pos;
 
-// destination address of the packet being gathered, captured on the fly
-// so the buffer array keeps a single read port
-reg  [7:0] dst0, dst1, dst2, dst3, dst4, dst5;
+// destination address filter evaluated on the fly during byte 0..5 capture
+// so the buffer array keeps a single read port without 48 FFs of dst bytes
+reg        dst_me04, dst_me5, dst_bc, dst_mc, dst_lmc;
+
+function automatic [7:0] mac_at;
+	input [2:0] idx;
+	case (idx)
+		3'd0: mac_at = mac0;
+		3'd1: mac_at = mac1;
+		3'd2: mac_at = mac2;
+		3'd3: mac_at = mac3;
+		3'd4: mac_at = mac4;
+		default: mac_at = mac5;
+	endcase
+endfunction
 
 // enet_packet_for_me() in ethernet.c (non-turbo)
-wire match_me = (dst0 == mac0) && (dst1 == mac1) && (dst2 == mac2) &&
-                (dst3 == mac3) && (dst4 == mac4) &&
-                ((dst5 == mac5) || rx_mode[4]);          // RXMODE_ADDR_SIZE
-wire match_bc = &{dst0, dst1, dst2, dst3, dst4, dst5};
-wire match_mc = dst0[0];
-wire match_lmc = dst0[0] && ((dst0 & 8'hFE) == mac0) &&
-                 (dst1 == mac1) && (dst2 == mac2);
+wire match_me  = dst_me04 && (dst_me5 || rx_mode[4]);   // RXMODE_ADDR_SIZE
+wire match_bc  = dst_bc;
+wire match_mc  = dst_mc;
+wire match_lmc = dst_lmc;
 wire pkt_for_me =
 	(rx_mode[1:0] == 2'd0) ? 1'b0 :                      // RX_NOPACKETS
 	(rx_mode[1:0] == 2'd1) ? (match_bc | match_me | match_lmc) :
@@ -379,12 +381,11 @@ always @(posedge clk) begin
 		tx_mode <= 0; rx_mode <= 0;
 		en_stopped <= 1;
 		mac0 <= 0; mac1 <= 0; mac2 <= 0; mac3 <= 0; mac4 <= 0; mac5 <= 0;
-		dst0 <= 0; dst1 <= 0; dst2 <= 0; dst3 <= 0; dst4 <= 0; dst5 <= 0;
+		dst_me04 <= 0; dst_me5 <= 0; dst_bc <= 0; dst_mc <= 0; dst_lmc <= 0;
 		tx_csr <= 0; rx_csr <= 0;
 		tx_next <= 0; tx_limit <= 0; tx_start <= 0; tx_stop <= 0;
-		tx_snext <= 0; tx_slimit <= 0; tx_sstart <= 0; tx_sstop <= 0;
 		rx_next <= 0; rx_limit <= 0; rx_start <= 0; rx_stop <= 0;
-		rx_snext <= 0; rx_slimit <= 0; rx_sstart <= 0; rx_sstop <= 0;
+		rx_slimit <= 0;
 		tx_len <= 0; rx_len <= 0; rx_pos <= 0;
 		brx_pos <= 0;
 		btx_req <= 0; btx_len <= 0; btx_q <= 0; btx_ack <= 0;
@@ -408,27 +409,23 @@ always @(posedge clk) begin
 		if (sel & we & is_rxcsr & (csr_or != 0)) csr_cmd_rx(csr_or);
 
 		if (sel & we & is_txptr) begin
-			case (addr[4:2])
-				3'd0: begin if (!addr[1]) begin if (be[1]) tx_snext[31:24] <= wdata[15:8]; if (be[0]) tx_snext[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_snext[15:8] <= wdata[15:8]; if (be[0]) tx_snext[7:0] <= wdata[7:0]; end end
-				3'd1: begin if (!addr[1]) begin if (be[1]) tx_slimit[31:24] <= wdata[15:8]; if (be[0]) tx_slimit[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_slimit[15:8] <= wdata[15:8]; if (be[0]) tx_slimit[7:0] <= wdata[7:0]; end end
-				3'd2: begin if (!addr[1]) begin if (be[1]) tx_sstart[31:24] <= wdata[15:8]; if (be[0]) tx_sstart[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_sstart[15:8] <= wdata[15:8]; if (be[0]) tx_sstart[7:0] <= wdata[7:0]; end end
-				3'd3: begin if (!addr[1]) begin if (be[1]) tx_sstop[31:24] <= wdata[15:8]; if (be[0]) tx_sstop[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_sstop[15:8] <= wdata[15:8]; if (be[0]) tx_sstop[7:0] <= wdata[7:0]; end end
-				3'd4: begin if (!addr[1]) begin if (be[1]) tx_next[31:24] <= wdata[15:8]; if (be[0]) tx_next[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_next[15:8] <= wdata[15:8]; if (be[0]) tx_next[7:0] <= wdata[7:0]; end end
-				3'd5: begin if (!addr[1]) begin if (be[1]) tx_limit[31:24] <= wdata[15:8]; if (be[0]) tx_limit[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_limit[15:8] <= wdata[15:8]; if (be[0]) tx_limit[7:0] <= wdata[7:0]; end end
-				3'd6: begin if (!addr[1]) begin if (be[1]) tx_start[31:24] <= wdata[15:8]; if (be[0]) tx_start[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_start[15:8] <= wdata[15:8]; if (be[0]) tx_start[7:0] <= wdata[7:0]; end end
-				3'd7: begin if (!addr[1]) begin if (be[1]) tx_stop[31:24] <= wdata[15:8]; if (be[0]) tx_stop[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_stop[15:8] <= wdata[15:8]; if (be[0]) tx_stop[7:0] <= wdata[7:0]; end end
+			case (addr[3:2])
+				2'd0: begin if (!addr[1]) begin if (be[1]) tx_next[31:24] <= wdata[15:8]; if (be[0]) tx_next[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_next[15:8] <= wdata[15:8]; if (be[0]) tx_next[7:0] <= wdata[7:0]; end end
+				2'd1: begin if (!addr[1]) begin if (be[1]) tx_limit[31:24] <= wdata[15:8]; if (be[0]) tx_limit[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_limit[15:8] <= wdata[15:8]; if (be[0]) tx_limit[7:0] <= wdata[7:0]; end end
+				2'd2: begin if (!addr[1]) begin if (be[1]) tx_start[31:24] <= wdata[15:8]; if (be[0]) tx_start[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_start[15:8] <= wdata[15:8]; if (be[0]) tx_start[7:0] <= wdata[7:0]; end end
+				2'd3: begin if (!addr[1]) begin if (be[1]) tx_stop[31:24] <= wdata[15:8]; if (be[0]) tx_stop[23:16] <= wdata[7:0]; end else begin if (be[1]) tx_stop[15:8] <= wdata[15:8]; if (be[0]) tx_stop[7:0] <= wdata[7:0]; end end
 			endcase
 		end
+		if (sel & we & is_rxslim) begin
+			if (!addr[1]) begin if (be[1]) rx_slimit[31:24] <= wdata[15:8]; if (be[0]) rx_slimit[23:16] <= wdata[7:0]; end
+			else          begin if (be[1]) rx_slimit[15:8]  <= wdata[15:8]; if (be[0]) rx_slimit[7:0]  <= wdata[7:0]; end
+		end
 		if (sel & we & is_rxptr) begin
-			case (addr[4:2])
-				3'd0: begin if (!addr[1]) begin if (be[1]) rx_snext[31:24] <= wdata[15:8]; if (be[0]) rx_snext[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_snext[15:8] <= wdata[15:8]; if (be[0]) rx_snext[7:0] <= wdata[7:0]; end end
-				3'd1: begin if (!addr[1]) begin if (be[1]) rx_slimit[31:24] <= wdata[15:8]; if (be[0]) rx_slimit[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_slimit[15:8] <= wdata[15:8]; if (be[0]) rx_slimit[7:0] <= wdata[7:0]; end end
-				3'd2: begin if (!addr[1]) begin if (be[1]) rx_sstart[31:24] <= wdata[15:8]; if (be[0]) rx_sstart[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_sstart[15:8] <= wdata[15:8]; if (be[0]) rx_sstart[7:0] <= wdata[7:0]; end end
-				3'd3: begin if (!addr[1]) begin if (be[1]) rx_sstop[31:24] <= wdata[15:8]; if (be[0]) rx_sstop[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_sstop[15:8] <= wdata[15:8]; if (be[0]) rx_sstop[7:0] <= wdata[7:0]; end end
-				3'd4: begin if (!addr[1]) begin if (be[1]) rx_next[31:24] <= wdata[15:8]; if (be[0]) rx_next[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_next[15:8] <= wdata[15:8]; if (be[0]) rx_next[7:0] <= wdata[7:0]; end end
-				3'd5: begin if (!addr[1]) begin if (be[1]) rx_limit[31:24] <= wdata[15:8]; if (be[0]) rx_limit[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_limit[15:8] <= wdata[15:8]; if (be[0]) rx_limit[7:0] <= wdata[7:0]; end end
-				3'd6: begin if (!addr[1]) begin if (be[1]) rx_start[31:24] <= wdata[15:8]; if (be[0]) rx_start[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_start[15:8] <= wdata[15:8]; if (be[0]) rx_start[7:0] <= wdata[7:0]; end end
-				3'd7: begin if (!addr[1]) begin if (be[1]) rx_stop[31:24] <= wdata[15:8]; if (be[0]) rx_stop[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_stop[15:8] <= wdata[15:8]; if (be[0]) rx_stop[7:0] <= wdata[7:0]; end end
+			case (addr[3:2])
+				2'd0: begin if (!addr[1]) begin if (be[1]) rx_next[31:24] <= wdata[15:8]; if (be[0]) rx_next[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_next[15:8] <= wdata[15:8]; if (be[0]) rx_next[7:0] <= wdata[7:0]; end end
+				2'd1: begin if (!addr[1]) begin if (be[1]) rx_limit[31:24] <= wdata[15:8]; if (be[0]) rx_limit[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_limit[15:8] <= wdata[15:8]; if (be[0]) rx_limit[7:0] <= wdata[7:0]; end end
+				2'd2: begin if (!addr[1]) begin if (be[1]) rx_start[31:24] <= wdata[15:8]; if (be[0]) rx_start[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_start[15:8] <= wdata[15:8]; if (be[0]) rx_start[7:0] <= wdata[7:0]; end end
+				2'd3: begin if (!addr[1]) begin if (be[1]) rx_stop[31:24] <= wdata[15:8]; if (be[0]) rx_stop[23:16] <= wdata[7:0]; end else begin if (be[1]) rx_stop[15:8] <= wdata[15:8]; if (be[0]) rx_stop[7:0] <= wdata[7:0]; end end
 			endcase
 		end
 		// DMA_Init_Write in dma.c: a write to the init register loads the
@@ -497,15 +494,21 @@ always @(posedge clk) begin
 				pw_data <= b;
 				tx_len <= tx_len + 1'd1;
 			end
-			case (tx_len)
-				12'd0: dst0 <= b;
-				12'd1: dst1 <= b;
-				12'd2: dst2 <= b;
-				12'd3: dst3 <= b;
-				12'd4: dst4 <= b;
-				12'd5: dst5 <= b;
-				default: ;
-			endcase
+			if (tx_len < 12'd6) begin
+				if (tx_len == 12'd0) begin
+					dst_me04 <= (b == mac0);
+					dst_me5  <= 1'b0;
+					dst_bc   <= (b == 8'hFF);
+					dst_mc   <= b[0];
+					dst_lmc  <= b[0] && ((b & 8'hFE) == mac0);
+				end
+				else begin
+					if (tx_len[2:0] < 3'd5) dst_me04 <= dst_me04 && (b == mac_at(tx_len[2:0]));
+					else                    dst_me5  <= (b == mac5);
+					dst_bc <= dst_bc && (b == 8'hFF);
+					if (tx_len[2:0] < 3'd3) dst_lmc <= dst_lmc && (b == mac_at(tx_len[2:0]));
+				end
+			end
 			tx_next <= tx_next + 1'd1;
 			est <= E_TX_RD;
 		end
@@ -582,15 +585,21 @@ always @(posedge clk) begin
 				pw_we <= 1;
 				pw_addr <= brx_pos;
 				pw_data <= brx_data;
-				case (brx_pos)
-					11'd0: dst0 <= brx_data;
-					11'd1: dst1 <= brx_data;
-					11'd2: dst2 <= brx_data;
-					11'd3: dst3 <= brx_data;
-					11'd4: dst4 <= brx_data;
-					11'd5: dst5 <= brx_data;
-					default: ;
-				endcase
+				if (brx_pos < 11'd6) begin
+					if (brx_pos == 11'd0) begin
+						dst_me04 <= (brx_data == mac0);
+						dst_me5  <= 1'b0;
+						dst_bc   <= (brx_data == 8'hFF);
+						dst_mc   <= brx_data[0];
+						dst_lmc  <= brx_data[0] && ((brx_data & 8'hFE) == mac0);
+					end
+					else begin
+						if (brx_pos[2:0] < 3'd5) dst_me04 <= dst_me04 && (brx_data == mac_at(brx_pos[2:0]));
+						else                     dst_me5  <= (brx_data == mac5);
+						dst_bc <= dst_bc && (brx_data == 8'hFF);
+						if (brx_pos[2:0] < 3'd3) dst_lmc <= dst_lmc && (brx_data == mac_at(brx_pos[2:0]));
+					end
+				end
 				brx_pos <= brx_pos + 1'd1;
 			end
 			if (brx_pos >= brx_len) begin
