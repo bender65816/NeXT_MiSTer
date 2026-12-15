@@ -182,6 +182,12 @@ module next_system #(
 	output        brx_ready,
 	output [47:0] enet_mac,
 
+	// Z8530 SCC serial / MIDI channels
+	output        scc_txd_a,
+	input         scc_rxd_a,
+	output        scc_txd_b,
+	input         scc_rxd_b,
+
 	// debug
 	output [31:0] dbg_pc,
 	output        dbg_halted,
@@ -264,6 +270,14 @@ wire [31:0] pr_m_din;
 wire        pr_m_ack, pr_m_err;
 wire        int_printer, int_printer_dma;
 wire [15:0] pr_rdata;
+
+// SCC DMA master port (driven by next_scc below)
+wire        scc_m_req, scc_m_we;
+wire [29:0] scc_m_addr;
+wire  [3:0] scc_m_be;
+wire [31:0] scc_m_din;
+wire        scc_m_ack, scc_m_err;
+wire        int_scc, int_scc_dma;
 
 wire  [2:0] ipl_level;
 
@@ -458,8 +472,8 @@ wire d_any  = d_rom | d_io | d_bmap | d_ram | d_vram;
 // bus cycle state machine
 //----------------------------------------------------------------------------
 
-localparam G_ENET = 3'd0, G_MO = 3'd1, G_SND = 3'd2, G_SCSI = 3'd3, G_PRINT = 3'd4, G_SNDIN = 3'd5;
-reg  [2:0] dma_grant;
+localparam G_ENET = 4'd0, G_MO = 4'd1, G_SND = 4'd2, G_SCSI = 4'd3, G_PRINT = 4'd4, G_SNDIN = 4'd5, G_SCC = 4'd6;
+reg  [3:0] dma_grant;
 reg        sel_rom, sel_vram, sel_io, sel_bmap;
 
 // a beat to serve: not the retire clock of the one just acknowledged (the
@@ -498,6 +512,7 @@ assign sn_m_ack = (state == S_RAM_E) && (dma_grant == G_SND) && ram_ack;
 assign sc_m_ack = (state == S_RAM_E) && (dma_grant == G_SCSI) && ram_ack;
 assign pr_m_ack = (state == S_RAM_E) && (dma_grant == G_PRINT) && ram_ack;
 assign si_m_ack = (state == S_RAM_E) && (dma_grant == G_SNDIN) && ram_ack;
+assign scc_m_ack = (state == S_RAM_E) && (dma_grant == G_SCC) && ram_ack;
 
 // DMA can reach physical main RAM only.  Keep the six high address
 // bits emitted by the controller until here; otherwise any invalid pointer
@@ -508,12 +523,14 @@ wire sn_m_is_ram = sn_m_addr[29:24] == 6'b000001;
 wire sc_m_is_ram = sc_m_addr[29:24] == 6'b000001;
 wire pr_m_is_ram = pr_m_addr[29:24] == 6'b000001;
 wire si_m_is_ram = si_m_addr[29:24] == 6'b000001;
+wire scc_m_is_ram = scc_m_addr[29:24] == 6'b000001;
 assign en_m_err = en_m_req && !en_m_is_ram;
 assign mo_m_err = mo_m_req && !mo_m_is_ram;
 assign sn_m_err = sn_m_req && !sn_m_is_ram;
 assign sc_m_err = sc_m_req && !sc_m_is_ram;
 assign pr_m_err = pr_m_req && !pr_m_is_ram;
 assign si_m_err = si_m_req && !si_m_is_ram;
+assign scc_m_err = scc_m_req && !scc_m_is_ram;
 
 always @(posedge clk) begin
 	b_ack <= 0;
@@ -628,6 +645,17 @@ always @(posedge clk) begin
 					ram_din <= si_m_din;
 					dma_grant <= G_SNDIN;
 					state <= S_RAM_E;
+				end
+			end
+			else if (scc_m_req && !cpu_req && !berr_hold) begin
+				if (scc_m_is_ram) begin
+					ram_req   <= 1;
+					ram_we    <= scc_m_we;
+					ram_be    <= scc_m_be;
+					ram_addr  <= scc_m_addr[23:0];
+					ram_din   <= scc_m_din;
+					dma_grant <= G_SCC;
+					state     <= S_RAM_E;
 				end
 			end
 			else if (cpu_req) begin
@@ -809,7 +837,11 @@ wire io_pr_csr = sel_io && (io_off[16:2] == 15'h0024);          // 0x00090-0x000
 wire io_pr_ptr = sel_io && (io_off[16:4] == 13'h409);           // 0x04090-0x0409f
 wire io_pr_ini = sel_io && (io_off[16:2] == 15'h10A4);          // 0x04290-0x04293
 wire io_printer= io_lp | io_pr_csr | io_pr_ptr | io_pr_ini;
-wire io_dma   = sel_io && (io_off[16:12] < 5'h05) && !io_enet && !io_mo && !io_snd && !io_sndin && !io_scsi && !io_printer; // 0x00000-0x04FFF
+wire io_scc_csr= sel_io && (io_off[16:2] == 15'h0030);          // 0x000c0-0x000c3
+wire io_scc_ptr= sel_io && (io_off[16:4] == 13'h40C);           // 0x040c0-0x040cf
+wire io_scc_ini= sel_io && (io_off[16:2] == 15'h10B0);          // 0x042c0-0x042c3
+wire io_scc_dma= io_scc_csr | io_scc_ptr | io_scc_ini;
+wire io_dma   = sel_io && (io_off[16:12] < 5'h05) && !io_enet && !io_mo && !io_snd && !io_sndin && !io_scsi && !io_printer && !io_scc_dma; // 0x00000-0x04FFF
 wire io_intc  = sel_io && (io_off[16:12] == 5'h07);             // 0x07000-0x07FFF
 wire io_scr1  = sel_io && (io_off[16:11] == 6'h18);             // 0x0c000-0x0c7ff
 wire io_sid   = sel_io && (io_off[16:11] == 6'h19);             // 0x0c800-0x0cfff
@@ -859,7 +891,7 @@ assign io_rdata = io_enet  ? enet_rdata :
                   io_intc  ? intc_rdata :
                   io_scr   ? scr_rdata :
                   io_timer ? timer_rdata :
-                  io_scc   ? scc_rdata :
+                  (io_scc | io_scc_dma) ? scc_rdata :
                   io_esp   ? esp_rdata :
                   io_flp   ? flp_rdata :
                   io_evt   ? evt_rdata :
@@ -1265,17 +1297,36 @@ next_cd_audio #(.CLK_HZ(CLK_REAL_HZ)) cd_audio
 reg cd_mounted = 0;
 always @(posedge clk) if (img_mounted[3]) cd_mounted <= (img_size != 0);
 
-// SCC serial controller
-next_scc scc_dev
+// SCC serial controller + clock select + CHANNEL_SCC DMA
+next_scc #(.CLK_HZ(CLK_REAL_HZ)) scc_dev
 (
 	.clk(clk),
 	.reset(dev_reset),
 	.sel(io_scc),
+	.addr2(cpu_addr[2]),
 	.addr1(cpu_addr[1]),
 	.we(is_write),
 	.be(lanes),
 	.wdata(cpu_dout),
-	.rdata(scc_rdata)
+	.sel_csr(io_scc_csr),
+	.sel_ptr(io_scc_ptr),
+	.sel_ini(io_scc_ini),
+	.dma_reg(cpu_addr[3:2]),
+	.rdata(scc_rdata),
+	.m_req(scc_m_req),
+	.m_we(scc_m_we),
+	.m_addr(scc_m_addr),
+	.m_be(scc_m_be),
+	.m_din(scc_m_din),
+	.m_dout(ram_dout),
+	.m_ack(scc_m_ack),
+	.m_err(scc_m_err),
+	.int_scc(int_scc),
+	.int_scc_dma(int_scc_dma),
+	.txd_a(scc_txd_a),
+	.rxd_a(scc_rxd_a),
+	.txd_b(scc_txd_b),
+	.rxd_b(scc_rxd_b)
 );
 
 // BMAP
@@ -1297,7 +1348,7 @@ next_bmap bmap
 reg soft1_d, soft2_d, scsi_d, flp_d, power_d;
 reg entx_d, enrx_d, entxd_d, enrxd_d, disk_d, diskd_d, sndo_d, sndd_d, km_d;
 reg scsid_d;
-reg pr_d, prd_d, sndi_d;
+reg pr_d, prd_d, sndi_d, scc_d, sccd_d;
 always @(posedge clk) begin
 	soft1_d <= softint1;
 	soft2_d <= softint2;
@@ -1317,6 +1368,8 @@ always @(posedge clk) begin
 	km_d    <= int_keymouse;
 	pr_d    <= int_printer;
 	prd_d   <= int_printer_dma;
+	scc_d   <= int_scc;
+	sccd_d  <= int_scc_dma;
 end
 
 wire [31:0] int_set =
@@ -1332,6 +1385,8 @@ wire [31:0] int_set =
 	({31'd0, int_printer & ~pr_d} << 11) |
 	({31'd0, esp_int_scsi & ~scsi_d} << 12) |
 	({31'd0, int_disk & ~disk_d} << 13) |
+	({31'd0, int_scc & ~scc_d} << 17) |
+	({31'd0, int_scc_dma & ~sccd_d} << 21) |
 	({31'd0, int_snd_in_dma & ~sndi_d} << 22) |
 	({31'd0, int_snd_out_dma & ~sndd_d} << 23) |
 	({31'd0, int_printer_dma & ~prd_d} << 24) |
@@ -1354,6 +1409,8 @@ wire [31:0] int_clr =
 	({31'd0, ~int_printer & pr_d} << 11) |
 	({31'd0, ~esp_int_scsi & scsi_d} << 12) |
 	({31'd0, ~int_disk & disk_d} << 13) |
+	({31'd0, ~int_scc & scc_d} << 17) |
+	({31'd0, ~int_scc_dma & sccd_d} << 21) |
 	({31'd0, ~int_snd_in_dma & sndi_d} << 22) |
 	({31'd0, ~int_snd_out_dma & sndd_d} << 23) |
 	({31'd0, ~int_printer_dma & prd_d} << 24) |
