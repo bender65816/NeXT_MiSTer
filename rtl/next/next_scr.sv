@@ -310,6 +310,7 @@ wire       rtc_nvram_we = !reset && !(scr2_we && addr1 && be[1] && !w_scr2_2[0])
 wire       ck_active    = ck_run && !(boot_init || config_reset) && !nv_active;
 wire       ck_is_ovw    = (!force_4b && !nv_loaded && (ck_idx == 6'd14)) ||
                           ((ck_idx >= 6'd18) && (ck_idx < 6'd30));
+// Toggle VERBOSE_POT (bit 3 = 0x08) on top of the ROM's quiet POST default (0x11).
 wire [7:0] ck_ovw_byte  = (ck_idx == 6'd14) ? (ck_verbose ? 8'h19 : 8'h11)
                                             : boot_byte(ck_idx[4:0], ck_bootdev, ck_cdu);
 wire [7:0] ck_acc_byte  = ck_prev_ovw ? ck_prev_byte : nvram_q;
