@@ -30,9 +30,9 @@ module next_m2m_dma
 
 	output reg        m_req,
 	output reg        m_we,
-	output reg [29:0] m_addr,
+	output     [29:0] m_addr,
 	output      [3:0] m_be,
-	output reg [31:0] m_din,
+	output     [31:0] m_din,
 	input      [31:0] m_dout,
 	input             m_ack,
 	input             m_err
@@ -87,6 +87,9 @@ localparam [2:0]
 	M_WR_ACK = 3'd5;
 (* syn_encoding = "user" *) reg [2:0] mst;
 
+assign m_addr = m_we ? r2m_next[31:2] : m2r_next[31:2];
+assign m_din  = buf_zero ? 32'd0 : lbuf_q;
+
 wire lbuf_we = (mst == M_RD_ACK) && m_ack && !m_err && !cancelled && !rst_m2r;
 always @(posedge clk) begin
 	if (lbuf_we) lbuf[widx] <= m_dout;
@@ -133,8 +136,6 @@ always @(posedge clk) begin : m2m_seq
 		mst         <= M_IDLE;
 		m_req       <= 1'b0;
 		m_we        <= 1'b0;
-		m_addr      <= 30'd0;
-		m_din       <= 32'd0;
 	end else begin
 		case (mst)
 			M_IDLE: begin
@@ -169,7 +170,6 @@ always @(posedge clk) begin : m2m_seq
 				end else begin
 					m_req     <= 1'b1;
 					m_we      <= 1'b0;
-					m_addr    <= m2r_next[31:2];
 					cancelled <= 1'b0;
 					mst       <= M_RD_ACK;
 				end
@@ -223,8 +223,6 @@ always @(posedge clk) begin : m2m_seq
 				end else begin
 					m_req     <= 1'b1;
 					m_we      <= 1'b1;
-					m_addr    <= r2m_next[31:2];
-					m_din     <= buf_zero ? 32'd0 : lbuf_q;
 					cancelled <= 1'b0;
 					mst       <= M_WR_ACK;
 				end
