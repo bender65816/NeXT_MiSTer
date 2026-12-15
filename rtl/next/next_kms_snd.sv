@@ -68,10 +68,10 @@ module next_kms_snd #(
 
 	// RAM master port
 	output reg        m_req,
-	output reg        m_we,
-	output reg [29:0] m_addr,
-	output reg  [3:0] m_be,
-	output reg [31:0] m_din,
+	output            m_we,
+	output     [29:0] m_addr,
+	output      [3:0] m_be,
+	output     [31:0] m_din,
 	input      [31:0] m_dout,
 	input             m_ack,
 	input             m_err,
@@ -112,12 +112,20 @@ reg [31:0] kms_data;
 // keyboard/mouse side
 reg [31:0] km_data;
 reg        km_reading_lo;        // holds off queue pop until low byte 0xE00B is read
-(* ramstyle = "MLAB, no_rw_check" *) reg [20:0] km_q [0:15];
+(* ramstyle = "M10K, no_rw_check" *) reg [20:0] km_q [0:15];
+reg [20:0] kq_head;
+reg        kq_wait;
 reg  [3:0] kq_wr, kq_rd;
 reg  [4:0] kq_cnt;
 wire       kq_empty = (kq_cnt == 5'd0);
 wire       kq_full  = kq_cnt[4];
-wire [20:0] kq_head = km_q[kq_rd];
+reg        kq_push_w, kq_pop_w;
+reg [20:0] kq_din_w;
+wire [3:0] kq_rd_next = reset ? 4'd0 : kq_pop_w ? (kq_rd + 4'd1) : kq_rd;
+always @(posedge clk) begin
+	if (kq_push_w) km_q[kq_wr] <= kq_din_w;
+	kq_head <= km_q[kq_rd_next];
+end
 reg  [3:0] km_address;           // stored pre-masked with 0x0E
 reg [31:0] km_dev_msk;
 reg  [6:0] mods;
@@ -393,11 +401,25 @@ function automatic [6:0] next_key;
 	end
 endfunction
 
-reg ps2_toggle_d;
-wire ps2_event = (ps2_key[10] != ps2_toggle_d);
-wire ps2_make = ps2_key[9];
-wire ps2_ext = ps2_key[8];
-wire [7:0] ps2_code = ps2_key[7:0];
+assign m_we   = 1'b0;
+assign m_be   = 4'hF;
+assign m_din  = 32'd0;
+assign m_addr = s_next[31:2];
+
+(* ramstyle = "M10K" *) reg [6:0] keymap_rom [0:511];
+integer kmi;
+initial begin
+	for (kmi = 0; kmi < 512; kmi = kmi + 1)
+		keymap_rom[kmi] = next_key(kmi[8], kmi[7:0]);
+end
+
+reg       ps2_toggle_d;
+wire      ps2_raw_ev = (ps2_key[10] != ps2_toggle_d);
+reg       ps2_event;
+reg       ps2_make, ps2_ext;
+reg [7:0] ps2_code;
+reg [6:0] kc_rom_q;
+always @(posedge clk) kc_rom_q <= keymap_rom[{ps2_key[8], ps2_key[7:0]}];
 
 // mouse: decode the MiSTer PS/2 packet.  dx/dy are 9-bit two's complement
 // (byte plus its sign bit from the status byte).  PS/2 dy is up-positive;
@@ -540,6 +562,50 @@ task automatic kms_command;
 	end
 endtask
 
+reg [6:0] kb_mb_w, kb_nmods_w, kb_eff_mods_w;
+reg [1:0] kb_nctrl_w;
+reg       kb_caps_ev_w, kb_ncaps_w, kb_is_nmi_w;
+
+always @(*) begin
+	kb_mb_w      = mod_bit(ps2_ext, ps2_code, swap_cmd_alt);
+	kb_nmods_w   = ps2_make ? (mods | kb_mb_w) : (mods & ~kb_mb_w);
+	kb_nctrl_w   = ctrl_down;
+	if (ps2_code == 8'h14) begin
+		kb_nctrl_w[ps2_ext] = ps2_make;
+		kb_nmods_w[0]       = |kb_nctrl_w;
+	end
+	kb_caps_ev_w  = !ps2_ext && (ps2_code == 8'h58);
+	kb_ncaps_w    = (kb_caps_ev_w && ps2_make && !caps_down) ? ~capslock : capslock;
+	kb_eff_mods_w = kb_nmods_w | (kb_ncaps_w ? 7'h02 : 7'h00);
+	kb_is_nmi_w   = kbd_enabled && (km_address[3:1] == 3'd0) && ps2_make &&
+	                (kc_rom_q == 7'h26) && (kb_eff_mods_w[4:3] != 2'b00) &&
+	                (kb_eff_mods_w[6:5] == 2'b00) && (kb_eff_mods_w[2:0] == 3'b000);
+
+	kq_push_w = 1'b0;
+	kq_pop_w  = 1'b0;
+	kq_din_w  = 21'd0;
+	if (!reset) begin
+		if (!st_km[6] && !km_reading_lo && !kq_empty && !kq_wait && !(sel_kms && we))
+			kq_pop_w = 1'b1;
+		if (ps2_event) begin
+			if ((kc_rom_q != 7'h58) && !kb_is_nmi_w &&
+			    ((kc_rom_q != 7'd0) || (kb_mb_w != 7'd0) || kb_caps_ev_w)) begin
+				if (kbd_enabled && (st_km[6] || km_reading_lo || !kq_empty || (sel_kms && we)) &&
+				    (!kq_full || kq_pop_w)) begin
+					kq_push_w = 1'b1;
+					kq_din_w  = {1'b1, km_address, 1'b1, kb_eff_mods_w, !ps2_make, kc_rom_q};
+				end
+			end
+		end else if (mouse_event && mouse_enabled) begin
+			if ((st_km[6] || km_reading_lo || !kq_empty || (sel_kms && we)) &&
+			    (!kq_full || kq_pop_w)) begin
+				kq_push_w = 1'b1;
+				kq_din_w  = {1'b0, km_address[3:1], 1'b1, mouse16};
+			end
+		end
+	end
+end
+
 always @(posedge clk) begin
 	sndin_clear <= 0;
 	if (reset) begin
@@ -547,7 +613,7 @@ always @(posedge clk) begin
 		kms_data <= 0;
 		km_data <= 0;
 		km_reading_lo <= 0;
-		kq_wr <= 0; kq_rd <= 0; kq_cnt <= 0;
+		kq_wr <= 0; kq_rd <= 0; kq_cnt <= 0; kq_wait <= 0;
 		km_address <= 0;
 		km_dev_msk <= 0;
 		mods <= 0;
@@ -558,6 +624,8 @@ always @(posedge clk) begin
 		// Consume the current host strobe during reset, rather than replaying
 		// a stale held F10/key event when the device comes out of reset.
 		ps2_toggle_d <= ps2_key[10];
+		ps2_event    <= 0;
+		ps2_make <= 0; ps2_ext <= 0; ps2_code <= 0;
 		ps2_mouse_tgl_d <= 0;
 		sndout_active <= 0;
         sndout_mode <= 0; repeat_phase <= 0; repeat_frame <= 0;
@@ -575,7 +643,6 @@ always @(posedge clk) begin
 		m_req <= 0;
 		sr_acc <= 0;
 		af_wr <= 0; af_rd <= 0; af_cnt <= 0; af_rw_haz <= 0;
-		m_we <= 0; m_be <= 0; m_din <= 0;
 	end
 	else begin
 		uspresc <= us_tick ? 1'd0 : uspresc + 1'd1;
@@ -611,16 +678,12 @@ always @(posedge clk) begin
 		endcase
 
 		//------------------------------------------------------------
-		// keyboard & mouse events (16-entry FIFO behind km_data)
+		// keyboard & mouse events (16-entry M10K FIFO behind km_data)
 		//------------------------------------------------------------
 		begin : km_ev_blk
-			reg        kq_push, kq_pop, km_busy;
-			reg [20:0] kq_din;
-
-			kq_push = 1'b0;
-			kq_pop  = 1'b0;
-			kq_din  = 21'd0;
+			reg km_busy;
 			km_busy = st_km[6] || km_reading_lo || !kq_empty || (sel_kms && we);
+			kq_wait <= kq_push_w && (kq_wr == kq_rd_next);
 
 			// register reads with side effects: release INT_KEYMOUSE on high
 			// half (0xE008), unlock next queued event after low byte (0xE00B)
@@ -636,56 +699,34 @@ always @(posedge clk) begin
 				end
 			end
 
-			if (!st_km[6] && !km_reading_lo && !kq_empty && !(sel_kms && we)) begin
-				kq_pop        = 1'b1;
+			if (kq_pop_w) begin
 				km_data       <= {kq_head[20] ? 4'b0001 : 4'b0000, kq_head[19:16], 8'd0, kq_head[15:0]};
 				km_reading_lo <= 1'b1;
 				kms_interrupt;
 			end
 
 			ps2_toggle_d <= ps2_key[10];
+			ps2_event    <= ps2_raw_ev;
+			if (ps2_raw_ev) begin
+				ps2_make <= ps2_key[9];
+				ps2_ext  <= ps2_key[8];
+				ps2_code <= ps2_key[7:0];
+			end
+
 			if (ps2_event) begin : kbd_ev
-				reg [6:0] mb, nmods, eff_mods;
-				reg [6:0] kc;
-				reg [1:0] nctrl;
-				reg ncaps, caps_event;
-				mb = mod_bit(ps2_ext, ps2_code, swap_cmd_alt);
-				nmods = ps2_make ? (mods | mb) : (mods & ~mb);
-				nctrl = ctrl_down;
-				if (ps2_code == 8'h14) begin
-					nctrl[ps2_ext] = ps2_make;
-					nmods[0] = |nctrl;
-				end
-				ctrl_down <= nctrl;
-				mods <= nmods;
-				caps_event = !ps2_ext && ps2_code == 8'h58;
-				ncaps = capslock;
-				if (caps_event) begin
-					if (ps2_make && !caps_down) ncaps = ~capslock;
-					caps_down <= ps2_make;
-				end
-				capslock <= ncaps;
-				eff_mods = nmods | (ncaps ? 7'h02 : 7'h00);
-				kc = next_key(ps2_ext, ps2_code);
-				// Previous's non-turbo RTC power request goes directly to the
-				// interrupt controller, independently of keyboard polling.
-				if (kc == 7'h58) int_power <= ps2_make;
-				// KMS_MAGIC_NMI_L / _R / _LR (kms.c): Command + backquote raises
-				// INT_NMI without queueing a normal key event.
-				else if (kbd_enabled && (km_address[3:1] == 3'd0) && ps2_make &&
-				         (kc == 7'h26) && (eff_mods[4:3] != 2'b00) &&
-				         (eff_mods[6:5] == 2'b00) && (eff_mods[2:0] == 3'b000)) begin
-					st_km <= st_km | NMI_RECEIVED;
-				end
-				else if ((kc != 0 || mb != 0 || caps_event) && kbd_enabled) begin
-					kq_din = {1'b1, km_address, 1'b1, eff_mods, !ps2_make, kc};
+				ctrl_down <= kb_nctrl_w;
+				mods      <= kb_nmods_w;
+				if (kb_caps_ev_w) caps_down <= ps2_make;
+				capslock  <= kb_ncaps_w;
+				if (kc_rom_q == 7'h58) int_power <= ps2_make;
+				else if (kb_is_nmi_w)  st_km <= st_km | NMI_RECEIVED;
+				else if ((kc_rom_q != 7'd0 || kb_mb_w != 7'd0 || kb_caps_ev_w) && kbd_enabled) begin
 					if (!km_busy) begin
-						km_data       <= {4'b0001, km_address, 8'd0, kq_din[15:0]};
+						km_data       <= {4'b0001, km_address, 8'd0,
+						                  1'b1, kb_eff_mods_w, !ps2_make, kc_rom_q};
 						km_reading_lo <= 1'b1;
 						kms_interrupt;
-					end else if (!kq_full || kq_pop) begin
-						kq_push = 1'b1;
-					end else begin
+					end else if (kq_full && !kq_pop_w) begin
 						st_km[5] <= 1'b1;   // KBD_OVERRUN when 16-entry queue is full
 					end
 				end
@@ -693,25 +734,19 @@ always @(posedge clk) begin
 			else if (mouse_event) begin
 				ps2_mouse_tgl_d <= ps2_mouse[24];
 				if (mouse_enabled) begin
-					kq_din = {1'b0, km_address[3:1], 1'b1, mouse16};
 					if (!km_busy) begin
 						km_data       <= {4'b0000, km_address[3:1], 1'b1, 8'd0, mouse16};
 						km_reading_lo <= 1'b1;
 						kms_interrupt;
-					end else if (!kq_full || kq_pop) begin
-						kq_push = 1'b1;
-					end else begin
+					end else if (kq_full && !kq_pop_w) begin
 						st_km[5] <= 1'b1;
 					end
 				end
 			end
 
-			if (kq_push) begin
-				km_q[kq_wr] <= kq_din;
-				kq_wr       <= kq_wr + 4'd1;
-			end
-			if (kq_pop) kq_rd <= kq_rd + 4'd1;
-			case ({kq_push, kq_pop})
+			if (kq_push_w) kq_wr <= kq_wr + 4'd1;
+			if (kq_pop_w)  kq_rd <= kq_rd + 4'd1;
+			case ({kq_push_w, kq_pop_w})
 				2'b10: kq_cnt <= kq_cnt + 5'd1;
 				2'b01: kq_cnt <= kq_cnt - 5'd1;
 				default: ;
@@ -749,7 +784,7 @@ always @(posedge clk) begin
 						if (wdata[7:0] & KBD_OVERRUN) begin
 							st_km <= st_km & ~(KBD_RECEIVED|KBD_OVERRUN|KBD_INT);
 							km_reading_lo <= 1'b0;
-							kq_wr <= 4'd0; kq_rd <= 4'd0; kq_cnt <= 5'd0;
+							kq_wr <= 4'd0; kq_rd <= 4'd0; kq_cnt <= 5'd0; kq_wait <= 1'b0;
 						end
 						if (wdata[7:0] & NMI_RECEIVED) st_km <= st_km & ~NMI_RECEIVED;
 						if (wdata[7:0] & KMS_OVERRUN) st_km <= st_km & ~(KMS_RECEIVED|KMS_OVERRUN|KMS_INT);
@@ -823,9 +858,6 @@ always @(posedge clk) begin
 			if (s_next >= s_limit || !s_csr[0] || !sndout_active || output_cancel) est <= E_IDLE;
 			else begin
 				m_req <= 1;
-				m_we <= 0;
-				m_be <= 4'hF;
-				m_addr <= s_next[31:2];
 				est <= E_ACK;
 			end
 		end
@@ -865,7 +897,7 @@ always @(posedge clk) begin
         if (kms_reset_command) begin
             st_snd <= 0; st_km <= 0; st_tx <= 0; st_cmd <= 0;
             kms_data <= 0; km_data <= 0; km_reading_lo <= 0;
-            kq_wr <= 0; kq_rd <= 0; kq_cnt <= 0;
+            kq_wr <= 0; kq_rd <= 0; kq_cnt <= 0; kq_wait <= 0;
             km_address <= 0; km_dev_msk <= 0;
             mods <= 0; capslock <= 0; ctrl_down <= 0; caps_down <= 0;
             // A KMS command reset does not release the separate power key.
