@@ -111,6 +111,13 @@ reg [31:0] kms_data;
 
 // keyboard/mouse side
 reg [31:0] km_data;
+reg        km_reading_lo;        // holds off queue pop until low byte 0xE00B is read
+(* ramstyle = "MLAB, no_rw_check" *) reg [20:0] km_q [0:15];
+reg  [3:0] kq_wr, kq_rd;
+reg  [4:0] kq_cnt;
+wire       kq_empty = (kq_cnt == 5'd0);
+wire       kq_full  = kq_cnt[4];
+wire [20:0] kq_head = km_q[kq_rd];
 reg  [3:0] km_address;           // stored pre-masked with 0x0E
 reg [31:0] km_dev_msk;
 reg  [6:0] mods;
@@ -457,6 +464,7 @@ task automatic kms_response;
 	input [3:0] a;
 	begin
 		km_data <= {4'b0111, a, 24'd0};
+		km_reading_lo <= 1'b1;
 		kms_interrupt;
 	end
 endtask
@@ -538,6 +546,8 @@ always @(posedge clk) begin
 		st_snd <= 0; st_km <= 0; st_tx <= 0; st_cmd <= 0;
 		kms_data <= 0;
 		km_data <= 0;
+		km_reading_lo <= 0;
+		kq_wr <= 0; kq_rd <= 0; kq_cnt <= 0;
 		km_address <= 0;
 		km_dev_msk <= 0;
 		mods <= 0;
@@ -601,70 +611,111 @@ always @(posedge clk) begin
 		endcase
 
 		//------------------------------------------------------------
-		// keyboard events
+		// keyboard & mouse events (16-entry FIFO behind km_data)
 		//------------------------------------------------------------
-		ps2_toggle_d <= ps2_key[10];
-		if (ps2_event) begin : kbd_ev
-			reg [6:0] mb, nmods, eff_mods;
-			reg [6:0] kc;
-			reg [1:0] nctrl;
-			reg ncaps, caps_event;
-			mb = mod_bit(ps2_ext, ps2_code, swap_cmd_alt);
-			nmods = ps2_make ? (mods | mb) : (mods & ~mb);
-			nctrl = ctrl_down;
-			if (ps2_code == 8'h14) begin
-				nctrl[ps2_ext] = ps2_make;
-				nmods[0] = |nctrl;
-			end
-			ctrl_down <= nctrl;
-			mods <= nmods;
-			caps_event = !ps2_ext && ps2_code == 8'h58;
-			ncaps = capslock;
-			if (caps_event) begin
-				if (ps2_make && !caps_down) ncaps = ~capslock;
-				caps_down <= ps2_make;
-			end
-			capslock <= ncaps;
-			eff_mods = nmods | (ncaps ? 7'h02 : 7'h00);
-			kc = next_key(ps2_ext, ps2_code);
-			// Previous's non-turbo RTC power request goes directly to the
-			// interrupt controller, independently of keyboard polling.
-			if (kc == 7'h58) int_power <= ps2_make;
-			// KMS_MAGIC_NMI_L / _R / _LR (kms.c): Command + backquote raises
-			// INT_NMI without queueing a normal key event.
-			else if (kbd_enabled && (km_address[3:1] == 3'd0) && ps2_make &&
-			         (kc == 7'h26) && (eff_mods[4:3] != 2'b00) &&
-			         (eff_mods[6:5] == 2'b00) && (eff_mods[2:0] == 3'b000)) begin
-				st_km <= st_km | NMI_RECEIVED;
-			end
-			else if ((kc != 0 || mb != 0 || caps_event) && kbd_enabled) begin
-				// kms_keydown()/kms_keyup()
-				km_data <= {4'b0001, km_address, 8'd0,
-				            1'b1, eff_mods,
-				            !ps2_make, kc};
-				kms_interrupt;
-			end
-		end
-		//------------------------------------------------------------
-		// mouse events (kms_mouse_move / kms_mouse_button).  Deferred a
-		// cycle behind a keyboard event so they never share km_data; the
-		// toggle is consumed only when processed, so nothing is dropped.
-		//------------------------------------------------------------
-		else if (mouse_event) begin
-			ps2_mouse_tgl_d <= ps2_mouse[24];
-			if (mouse_enabled) begin
-				km_data <= {4'b0000, km_address[3:1], 1'b1, 8'd0, mouse16};
-				kms_interrupt;
-			end
-		end
+		begin : km_ev_blk
+			reg        kq_push, kq_pop, km_busy;
+			reg [20:0] kq_din;
 
-		//------------------------------------------------------------
-		// register reads with side effects
-		//------------------------------------------------------------
-		if (sel_kms & ~we & (addr[3:1] == 3'd4)) begin
-			// KMS_KM_Data_Read: consume the event
-			st_km[7] <= 0;                  // KBD_INT
-			st_km[6] <= 0;                  // KBD_RECEIVED
+			kq_push = 1'b0;
+			kq_pop  = 1'b0;
+			kq_din  = 21'd0;
+			km_busy = st_km[6] || km_reading_lo || !kq_empty || (sel_kms && we);
+
+			// register reads with side effects: release INT_KEYMOUSE on high
+			// half (0xE008), unlock next queued event after low byte (0xE00B)
+			if (sel_kms && !we) begin
+				if (addr[3:1] == 3'd4) begin
+					st_km[7] <= 1'b0;
+					st_km[6] <= 1'b0;
+				end
+				if ((addr[3:1] == 3'd5) && be[0]) begin
+					st_km[7]      <= 1'b0;
+					st_km[6]      <= 1'b0;
+					km_reading_lo <= 1'b0;
+				end
+			end
+
+			if (!st_km[6] && !km_reading_lo && !kq_empty && !(sel_kms && we)) begin
+				kq_pop        = 1'b1;
+				km_data       <= {kq_head[20] ? 4'b0001 : 4'b0000, kq_head[19:16], 8'd0, kq_head[15:0]};
+				km_reading_lo <= 1'b1;
+				kms_interrupt;
+			end
+
+			ps2_toggle_d <= ps2_key[10];
+			if (ps2_event) begin : kbd_ev
+				reg [6:0] mb, nmods, eff_mods;
+				reg [6:0] kc;
+				reg [1:0] nctrl;
+				reg ncaps, caps_event;
+				mb = mod_bit(ps2_ext, ps2_code, swap_cmd_alt);
+				nmods = ps2_make ? (mods | mb) : (mods & ~mb);
+				nctrl = ctrl_down;
+				if (ps2_code == 8'h14) begin
+					nctrl[ps2_ext] = ps2_make;
+					nmods[0] = |nctrl;
+				end
+				ctrl_down <= nctrl;
+				mods <= nmods;
+				caps_event = !ps2_ext && ps2_code == 8'h58;
+				ncaps = capslock;
+				if (caps_event) begin
+					if (ps2_make && !caps_down) ncaps = ~capslock;
+					caps_down <= ps2_make;
+				end
+				capslock <= ncaps;
+				eff_mods = nmods | (ncaps ? 7'h02 : 7'h00);
+				kc = next_key(ps2_ext, ps2_code);
+				// Previous's non-turbo RTC power request goes directly to the
+				// interrupt controller, independently of keyboard polling.
+				if (kc == 7'h58) int_power <= ps2_make;
+				// KMS_MAGIC_NMI_L / _R / _LR (kms.c): Command + backquote raises
+				// INT_NMI without queueing a normal key event.
+				else if (kbd_enabled && (km_address[3:1] == 3'd0) && ps2_make &&
+				         (kc == 7'h26) && (eff_mods[4:3] != 2'b00) &&
+				         (eff_mods[6:5] == 2'b00) && (eff_mods[2:0] == 3'b000)) begin
+					st_km <= st_km | NMI_RECEIVED;
+				end
+				else if ((kc != 0 || mb != 0 || caps_event) && kbd_enabled) begin
+					kq_din = {1'b1, km_address, 1'b1, eff_mods, !ps2_make, kc};
+					if (!km_busy) begin
+						km_data       <= {4'b0001, km_address, 8'd0, kq_din[15:0]};
+						km_reading_lo <= 1'b1;
+						kms_interrupt;
+					end else if (!kq_full || kq_pop) begin
+						kq_push = 1'b1;
+					end else begin
+						st_km[5] <= 1'b1;   // KBD_OVERRUN when 16-entry queue is full
+					end
+				end
+			end
+			else if (mouse_event) begin
+				ps2_mouse_tgl_d <= ps2_mouse[24];
+				if (mouse_enabled) begin
+					kq_din = {1'b0, km_address[3:1], 1'b1, mouse16};
+					if (!km_busy) begin
+						km_data       <= {4'b0000, km_address[3:1], 1'b1, 8'd0, mouse16};
+						km_reading_lo <= 1'b1;
+						kms_interrupt;
+					end else if (!kq_full || kq_pop) begin
+						kq_push = 1'b1;
+					end else begin
+						st_km[5] <= 1'b1;
+					end
+				end
+			end
+
+			if (kq_push) begin
+				km_q[kq_wr] <= kq_din;
+				kq_wr       <= kq_wr + 4'd1;
+			end
+			if (kq_pop) kq_rd <= kq_rd + 4'd1;
+			case ({kq_push, kq_pop})
+				2'b10: kq_cnt <= kq_cnt + 5'd1;
+				2'b01: kq_cnt <= kq_cnt - 5'd1;
+				default: ;
+			endcase
 		end
 
 		//------------------------------------------------------------
@@ -695,7 +746,11 @@ always @(posedge clk) begin
 				case (addr[3:1])
 					3'h0: begin
 						// KMS_Ctrl_KM_Write: write-one-to-clear groups
-						if (wdata[7:0] & KBD_OVERRUN) st_km <= st_km & ~(KBD_RECEIVED|KBD_OVERRUN|KBD_INT);
+						if (wdata[7:0] & KBD_OVERRUN) begin
+							st_km <= st_km & ~(KBD_RECEIVED|KBD_OVERRUN|KBD_INT);
+							km_reading_lo <= 1'b0;
+							kq_wr <= 4'd0; kq_rd <= 4'd0; kq_cnt <= 5'd0;
+						end
 						if (wdata[7:0] & NMI_RECEIVED) st_km <= st_km & ~NMI_RECEIVED;
 						if (wdata[7:0] & KMS_OVERRUN) st_km <= st_km & ~(KMS_RECEIVED|KMS_OVERRUN|KMS_INT);
 					end
@@ -809,7 +864,9 @@ always @(posedge clk) begin
         // KMS reset stops codec activity, but preserves DMA registers.
         if (kms_reset_command) begin
             st_snd <= 0; st_km <= 0; st_tx <= 0; st_cmd <= 0;
-            kms_data <= 0; km_data <= 0; km_address <= 0; km_dev_msk <= 0;
+            kms_data <= 0; km_data <= 0; km_reading_lo <= 0;
+            kq_wr <= 0; kq_rd <= 0; kq_cnt <= 0;
+            km_address <= 0; km_dev_msk <= 0;
             mods <= 0; capslock <= 0; ctrl_down <= 0; caps_down <= 0;
             // A KMS command reset does not release the separate power key.
             sndout_active <= 0; sndin_active <= 0; sndin_clear <= 1;
@@ -830,59 +887,28 @@ module next_sound_output (
     input [5:0] attenuation_l, attenuation_r,
     output reg signed [15:0] audio_l, audio_r
 );
-function automatic [16:0] gain(input [5:0] attenuation);
-    begin
-        case (attenuation)
-            6'd0: gain = 17'd65536;
-            6'd1: gain = 17'd52057;
-            6'd2: gain = 17'd41350;
-            6'd3: gain = 17'd32846;
-            6'd4: gain = 17'd26090;
-            6'd5: gain = 17'd20724;
-            6'd6: gain = 17'd16462;
-            6'd7: gain = 17'd13076;
-            6'd8: gain = 17'd10387;
-            6'd9: gain = 17'd8250;
-            6'd10: gain = 17'd6554;
-            6'd11: gain = 17'd5206;
-            6'd12: gain = 17'd4135;
-            6'd13: gain = 17'd3285;
-            6'd14: gain = 17'd2609;
-            6'd15: gain = 17'd2072;
-            6'd16: gain = 17'd1646;
-            6'd17: gain = 17'd1308;
-            6'd18: gain = 17'd1039;
-            6'd19: gain = 17'd825;
-            6'd20: gain = 17'd655;
-            6'd21: gain = 17'd521;
-            6'd22: gain = 17'd414;
-            6'd23: gain = 17'd328;
-            6'd24: gain = 17'd261;
-            6'd25: gain = 17'd207;
-            6'd26: gain = 17'd165;
-            6'd27: gain = 17'd131;
-            6'd28: gain = 17'd104;
-            6'd29: gain = 17'd83;
-            6'd30: gain = 17'd66;
-            6'd31: gain = 17'd52;
-            6'd32: gain = 17'd41;
-            6'd33: gain = 17'd33;
-            6'd34: gain = 17'd26;
-            6'd35: gain = 17'd21;
-            6'd36: gain = 17'd16;
-            6'd37: gain = 17'd13;
-            6'd38: gain = 17'd10;
-            6'd39: gain = 17'd8;
-            6'd40: gain = 17'd7;
-            6'd41: gain = 17'd5;
-            6'd42: gain = 17'd4;
-            default: gain = 0; // 43 and above are mute
-        endcase
-    end
-endfunction
+(* ramstyle = "M10K" *) reg [16:0] gain_rom [0:63];
+integer gi;
+initial begin
+    for (gi = 0; gi < 64; gi = gi + 1) gain_rom[gi] = 17'd0;
+    gain_rom[0]  = 17'd65536; gain_rom[1]  = 17'd52057; gain_rom[2]  = 17'd41350; gain_rom[3]  = 17'd32846;
+    gain_rom[4]  = 17'd26090; gain_rom[5]  = 17'd20724; gain_rom[6]  = 17'd16462; gain_rom[7]  = 17'd13076;
+    gain_rom[8]  = 17'd10387; gain_rom[9]  = 17'd8250;  gain_rom[10] = 17'd6554;  gain_rom[11] = 17'd5206;
+    gain_rom[12] = 17'd4135;  gain_rom[13] = 17'd3285;  gain_rom[14] = 17'd2609;  gain_rom[15] = 17'd2072;
+    gain_rom[16] = 17'd1646;  gain_rom[17] = 17'd1308;  gain_rom[18] = 17'd1039;  gain_rom[19] = 17'd825;
+    gain_rom[20] = 17'd655;   gain_rom[21] = 17'd521;   gain_rom[22] = 17'd414;   gain_rom[23] = 17'd328;
+    gain_rom[24] = 17'd261;   gain_rom[25] = 17'd207;   gain_rom[26] = 17'd165;   gain_rom[27] = 17'd131;
+    gain_rom[28] = 17'd104;   gain_rom[29] = 17'd83;    gain_rom[30] = 17'd66;    gain_rom[31] = 17'd52;
+    gain_rom[32] = 17'd41;    gain_rom[33] = 17'd33;    gain_rom[34] = 17'd26;    gain_rom[35] = 17'd21;
+    gain_rom[36] = 17'd16;    gain_rom[37] = 17'd13;    gain_rom[38] = 17'd10;    gain_rom[39] = 17'd8;
+    gain_rom[40] = 17'd7;     gain_rom[41] = 17'd5;     gain_rom[42] = 17'd4;
+end
 reg [2:0] valid;
 reg use_filter, muted;
-reg [16:0] gain_l, gain_r;
+reg [5:0]  att_r_hold;
+reg [16:0] gain_q;
+always @(posedge clk) gain_q <= gain_rom[sample_strobe ? attenuation_l : att_r_hold];
+
 reg signed [15:0] in_r_hold, in_s1, prev_l, prev_r, audio_l_pend;
 reg signed [27:0] history_l, history_r;
 reg signed [33:0] p0_s, p1_s;
@@ -894,7 +920,6 @@ wire signed [27:0] hist_cur = sample_strobe ? history_l : history_r;
 wire signed [47:0] sum_s = {{2{p0_s[33]}}, p0_s, 12'd0} +
                            {{2{p1_s[33]}}, p1_s, 12'd0} +
                            {{2{p2_s[45]}}, p2_s};
-
 function automatic signed [27:0] filter_clip(input signed [47:0] sum);
     reg signed [47:0] value;
     begin
@@ -919,7 +944,6 @@ endfunction
 
 wire signed [27:0] clip_s = filter_clip(sum_s);
 wire signed [27:0] filt_s = use_filter ? clip_s : {in_s1, 12'd0};
-wire [16:0]        gain_s = valid[0] ? gain_l : gain_r;
 
 always @(posedge clk) begin
     if (sample_strobe || valid[0]) begin
@@ -931,12 +955,11 @@ always @(posedge clk) begin
     if (sample_strobe) begin
         use_filter <= deemphasis;
         muted      <= mute;
-        gain_l     <= gain(attenuation_l);
-        gain_r     <= gain(attenuation_r);
+        att_r_hold <= attenuation_r;
         in_r_hold  <= $signed(frame[15:0]);
     end
     if (valid[0] || valid[1]) begin
-        vol_p <= filt_s * $signed({1'b0, gain_s});
+        vol_p <= filt_s * $signed({1'b0, gain_q});
     end
     if (valid[1]) begin
         audio_l_pend <= muted ? 16'sd0 : volume_clip(vol_p);
