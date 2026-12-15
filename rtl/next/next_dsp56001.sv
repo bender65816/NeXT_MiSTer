@@ -47,8 +47,8 @@ module next_dsp56001 #(
 	// 32-bit Main RAM DMA master port
 	output reg        m_req,
 	output reg        m_we,
-	output reg [29:0] m_addr,
-	output reg  [3:0] m_be,
+	output     [29:0] m_addr,
+	output      [3:0] m_be,
 	output     [31:0] m_din,
 	input      [31:0] m_dout,
 	input             m_ack,
@@ -217,18 +217,23 @@ reg        int_in_vec, int_holdoff, trace_arm;
 reg [15:0] int_save_pc, int_vec_end;
 reg  [1:0] int_ipl_new;
 
-// On-chip peripherals (X:$FFE0..$FFFF)
-reg        per_pbc;
-reg  [8:0] per_pcc, per_pcddr, per_pcd;
-reg [14:0] per_pbddr, per_pbd;
+// On-chip peripherals (X:$FFE0..$FFFF): store full readback image in a
+// 32x16 single-port M10K and retain only the 24 control bits with hardware fanout.
+(* ramstyle = "M10K" *) reg [15:0] per_ram [0:31];
+reg [15:0] per_ram_q;
+reg [31:0] per_valid;
+reg        per_pcc1, per_pcddr1, per_pcd1;
 reg  [4:0] per_hcr;              // [4:3]=HF3:2, [2]=HCIE, [1]=HTIE, [0]=HRIE
-reg [15:0] per_bcr, per_ipr;
-reg [15:0] ssi_cra, ssi_crb;
+reg  [1:0] ipr_b, ipr_hi, ipr_ssi, ipr_sci;
+reg  [1:0] ssi_cra_wl;           // ssi_cra[14:13]
+reg  [4:0] ssi_crb_hi;           // ssi_crb[15:11]
 reg  [7:0] ssi_sr;               // [7]=RDF [6]=TDE [5]=ROE [4]=TUE [3]=RFS [2]=TFS
 reg [15:0] ssi_tx;
 reg [23:0] ssi_rx;
-reg [15:0] sci_scr, sci_sccr;
-reg  [7:0] sci_ssr;
+reg        sci_scr12;
+`ifdef VERILATOR
+wire       per_pbc = per_valid[0] & per_ram[0][0];
+`endif
 
 // Host Interface (CPU + DSP double-buffered)
 reg  [7:0] host_icr;             // [6:5]=HM1:0, [4:3]=HF1:0, [1]=TREQ, [0]=RREQ
@@ -249,7 +254,7 @@ wire [7:0] dsp_hsr   = {isr_dma, 2'b00, host_icr[4:3], host_cvr[7], hsr_htde, hs
 
 // NeXT host interrupt routing (sysReg.c scr_check_dsp_interrupt)
 wire dsp_hreq_intr = scr2_dsp_reset_n && !isr_dma && isr_hreq;
-wire dsp_txdn_intr = scr2_dsp_reset_n && per_pcc[1] && per_pcddr[1] && !per_pcd[1];
+wire dsp_txdn_intr = scr2_dsp_reset_n && per_pcc1 && per_pcddr1 && !per_pcd1;
 assign int_dsp_l3  = !scr2_dsp_int_en ? dsp_hreq_intr : 1'b0;
 assign int_dsp_l4  =  scr2_dsp_int_en ? ((dsp_hreq_intr & bmap_hreq_en) |
                                          (dsp_txdn_intr & bmap_txdn_en)) : 1'b0;
@@ -487,32 +492,20 @@ function automatic [23:0] p_read_mux;
 	end
 endfunction
 
-// Live X / Yperipheral + RAM + ROM + External SRAM read mux (valid in C_EXEC)
+// Live X / Y peripheral + RAM + ROM + External SRAM read mux (valid in C_EXEC)
 function automatic [23:0] periph_x_read;
-	input [5:0] pa;
+	input  [5:0] pa;
+	input [15:0] pram_val;
 	begin
 		if (!pa[5])
 			periph_x_read = 24'd0;
 		else case (pa[4:0])
-			5'h00: periph_x_read = {23'd0, per_pbc};
-			5'h01: periph_x_read = {15'd0, per_pcc};
-			5'h02: periph_x_read = {9'd0,  per_pbddr};
-			5'h03: periph_x_read = {15'd0, per_pcddr};
-			5'h04: periph_x_read = {9'd0,  per_pbd};
-			5'h05: periph_x_read = {15'd0, per_pcd};
-			5'h08: periph_x_read = {19'd0, per_hcr};
-			5'h09: periph_x_read = {16'd0, dsp_hsr};
-			5'h0B: periph_x_read = dsp_hrx;
-			5'h0C: periph_x_read = {8'd0,  ssi_cra};
-			5'h0D: periph_x_read = {8'd0,  ssi_crb};
-			5'h0E: periph_x_read = {16'd0, ssi_sr};
-			5'h0F: periph_x_read = ssi_rx;
-			5'h10: periph_x_read = {8'd0,  sci_scr};
-			5'h11: periph_x_read = {16'd0, sci_ssr};
-			5'h12: periph_x_read = {8'd0,  sci_sccr};
-			5'h1E: periph_x_read = {8'd0,  per_bcr};
-			5'h1F: periph_x_read = {8'd0,  per_ipr};
-			default: periph_x_read = 24'd0;
+			5'h09:   periph_x_read = {16'd0, dsp_hsr};
+			5'h0B:   periph_x_read = dsp_hrx;
+			5'h0E:   periph_x_read = {16'd0, ssi_sr};
+			5'h0F:   periph_x_read = ssi_rx;
+			5'h11:   periph_x_read = 24'h000003;
+			default: periph_x_read = {8'd0, pram_val};
 		endcase
 	end
 endfunction
@@ -968,10 +961,10 @@ always @(*) begin : irq_arb
 	irq_ipl    = 2'd0;
 	irq_clr_id = 4'd0;
 
-	ipl_b   = per_ipr[4:3];
-	ipl_hi  = per_ipr[11:10];
-	ipl_ssi = per_ipr[13:12];
-	ipl_sci = per_ipr[15:14];
+	ipl_b   = ipr_b;
+	ipl_hi  = ipr_hi;
+	ipl_ssi = ipr_ssi;
+	ipl_sci = ipr_sci;
 
 	// Level 3 non-maskable exceptions first
 	if (pend_illegal) begin
@@ -994,9 +987,9 @@ always @(*) begin : irq_arb
 				m_hcmd  = (ipl_hi  == lvl) && host_cvr[7] && per_hcr[2];
 				m_hrx   = (ipl_hi  == lvl) && hsr_hrdf    && per_hcr[0];
 				m_htx   = (ipl_hi  == lvl) && hsr_htde    && per_hcr[1];
-				m_srx   = (ipl_ssi == lvl) && ssi_sr[7]   && ssi_crb[15];
-				m_stx   = (ipl_ssi == lvl) && ssi_sr[6]   && ssi_crb[14];
-				m_scitx = (ipl_sci == lvl) && sci_ssr[1]  && sci_scr[12];
+				m_srx   = (ipl_ssi == lvl) && ssi_sr[7]   && ssi_crb_hi[4];
+				m_stx   = (ipl_ssi == lvl) && ssi_sr[6]   && ssi_crb_hi[3];
+				m_scitx = (ipl_sci == lvl) && sci_scr12;
 				if (m_irqb) begin
 					irq_valid = 1'b1; irq_vec = 16'h000A; irq_ipl = lvl; irq_clr_id = 4'd6;
 				end
@@ -1294,6 +1287,41 @@ wire [25:0] ssi_acc_nx = ssi_acc + SSI_SLOT_W;
 wire        ssi_tick   = (ssi_acc_nx >= SSI_CLK_W);
 wire  [7:0] csr_or     = (be[1] ? wdata[15:8] : 8'h00) | (be[0] ? wdata[7:0] : 8'h00);
 
+assign m_addr = d_next[31:2];
+assign m_be   = m_we ? (4'b1000 >> d_next[1:0]) : 4'hF;
+
+// Pre-C_EXEC peripheral M10K address & write decode
+wire [23:0] ir_pre     = (cstate == C_DECODE) ? ir_w : ir;
+wire  [5:0] ea_pre     = (cstate == C_DECODE) ? dec_addr[5:0] :
+                         (cstate == C_EXT)    ? ext_rw_addr[5:0] : ea1_addr[5:0];
+wire        use_pp_pre = (ir_pre[23:20] == 4'h0) &&
+                         ((ir_pre[19:17] == 3'b100 && ir_pre[14] && !ir_pre[15]) ||
+                          (ir_pre[19:17] == 3'b101 && ir_pre[15:14] == 2'b10));
+wire  [5:0] pp_idx_pre = use_pp_pre ? ((ir_pre[19:17] == 3'b101) ? ir_pre[13:8] : ir_pre[5:0])
+                                    : ea_pre;
+
+reg         per_ram_slot_ok;
+reg  [15:0] per_ram_wdata;
+always @(*) begin
+	per_ram_slot_ok = 1'b1;
+	per_ram_wdata   = exec_wdata[15:0];
+	case (exec_waddr[4:0])
+		5'h00:                   per_ram_wdata = {15'd0, exec_wdata[0]};
+		5'h01, 5'h03, 5'h05:     per_ram_wdata = {7'd0,  exec_wdata[8:0]};
+		5'h02, 5'h04:            per_ram_wdata = {1'b0,  exec_wdata[14:0]};
+		5'h08:                   per_ram_wdata = {11'd0, exec_wdata[4:0]};
+		5'h0C, 5'h0D, 5'h10,
+		5'h12, 5'h1E, 5'h1F:     per_ram_wdata = exec_wdata[15:0];
+		default:                 per_ram_slot_ok = 1'b0;
+	endcase
+end
+wire        per_ram_we   = (cstate == C_EXEC) && wr_x_en && (exec_waddr >= 16'hFFE0) && per_ram_slot_ok;
+wire  [4:0] per_ram_addr = (cstate == C_EXEC) ? exec_waddr[4:0] : pp_idx_pre[4:0];
+always @(posedge clk) begin
+	if (per_ram_we) per_ram[per_ram_addr] <= per_ram_wdata;
+	per_ram_q <= per_ram[per_ram_addr];
+end
+
 //----------------------------------------------------------------------------
 // Combinational Memory-Write & Peripheral-Access Decode for C_EXEC
 //----------------------------------------------------------------------------
@@ -1301,12 +1329,14 @@ wire [15:0] eff_y_rda = ir[23] ? ea2_addr : ea1_addr;
 
 wire        use_pp_idx = (ir[23:20] == 4'h0) &&
                          ((ir[19:17] == 3'b100 && ir[14] && !ir[15]) ||
-                          (ir[19:17] == 3'b101 && ir[15:14] == 2'b10));
+                          (ir[19:17] == 3'b101 && ir_pre[15:14] == 2'b10));
 wire  [5:0] pp_mux_idx = use_pp_idx ? ((ir[19:17] == 3'b101) ? ir[13:8] : ir[5:0])
                                     : ea1_addr[5:0];
 wire        x_periph_rd = (use_pp_idx && !(ir[17] ? ir[6] : ir[16])) ||
                           (rd_x_en && (ea1_addr >= 16'hFFC0));
-(* keep = 1 *) wire [23:0] pp_rd_val = periph_x_read(pp_mux_idx);
+wire [15:0] per_ram_eff = per_valid[pp_mux_idx[4:0]] ? per_ram_q :
+                          (pp_mux_idx[4:0] == 5'h1E) ? 16'hFFFF : 16'h0000;
+(* keep = 1 *) wire [23:0] pp_rd_val = periph_x_read(pp_mux_idx, per_ram_eff);
 (* keep = 1 *) wire [23:0] x_rd_val  = (ea1_addr >= 16'hFFC0)           ? pp_rd_val :
                                        (ea1_addr < 16'h0100)            ? x_ram_q :
                                        (ea1_addr < 16'h0200 && omr[2])  ? x_rom_q :
@@ -1619,12 +1649,13 @@ task automatic reset_dsp_core;
 		int_in_vec <= 1'b0; int_holdoff <= 1'b0; trace_arm <= 1'b0;
 		int_save_pc <= 16'd0; int_vec_end <= 16'd0; int_ipl_new <= 2'd0;
 
-		per_pbc <= 1'b0; per_pcc <= 9'd0; per_pbddr <= 15'd0; per_pcddr <= 9'd0;
-		per_pbd <= 15'd0; per_pcd <= 9'd0; per_hcr <= 5'd0;
-		per_bcr <= 16'hFFFF; per_ipr <= 16'h0000;
-		ssi_cra <= 16'd0; ssi_crb <= 16'd0; ssi_sr <= 8'h40;
-		ssi_tx  <= 16'd0; ssi_rx  <= 24'd0;
-		sci_scr <= 16'd0; sci_sccr <= 16'd0; sci_ssr <= 8'h03;
+		per_valid <= 32'd0;
+		per_pcc1 <= 1'b0; per_pcddr1 <= 1'b0; per_pcd1 <= 1'b0;
+		per_hcr  <= 5'd0;
+		ipr_b    <= 2'd0; ipr_hi <= 2'd0; ipr_ssi <= 2'd0; ipr_sci <= 2'd0;
+		ssi_cra_wl <= 2'd0; ssi_crb_hi <= 5'd0; ssi_sr <= 8'h40;
+		ssi_tx   <= 16'd0; ssi_rx <= 24'd0;
+		sci_scr12 <= 1'b0;
 
 		host_icr <= 8'h00; host_cvr <= 8'h12; host_ivr <= 8'h0F;
 		host_tx <= 24'd0; dsp_hrx <= 24'd0; dsp_htx <= 24'd0; host_rx <= 24'd0;
@@ -1743,8 +1774,6 @@ always @(posedge clk) begin : main_seq
 		dma_hreg    <= 3'd0;
 		m_req       <= 1'b0;
 		m_we        <= 1'b0;
-		m_addr      <= 30'd0;
-		m_be        <= 4'd0;
 		m_din_b     <= 8'd0;
 		ssi_acc     <= 26'd0;
 		ssi_lr      <= 1'b0;
@@ -1777,10 +1806,10 @@ always @(posedge clk) begin : main_seq
 		ssi_acc <= ssi_tick ? (ssi_acc_nx - SSI_CLK_W) : ssi_acc_nx;
 		if (scr2_dsp_reset_n && ssi_tick) begin
 			ssi_lr <= ~ssi_lr;
-			ssi_sr[3] <= ssi_crb[11] ? ~ssi_lr : 1'b1; // RFS
-			ssi_sr[2] <= ssi_crb[11] ? ~ssi_lr : 1'b1; // TFS
-			if (ssi_crb[13]) begin // RE
-				case (ssi_cra[14:13])
+			ssi_sr[3] <= ssi_crb_hi[0] ? ~ssi_lr : 1'b1; // RFS
+			ssi_sr[2] <= ssi_crb_hi[0] ? ~ssi_lr : 1'b1; // TFS
+			if (ssi_crb_hi[2]) begin // RE
+				case (ssi_cra_wl)
 					2'd0: ssi_rx <= {audio_in[15:8], 16'd0};
 					2'd1: ssi_rx <= {audio_in[15:4], 12'd0};
 					2'd2: ssi_rx <= {audio_in, 8'd0};
@@ -1789,7 +1818,7 @@ always @(posedge clk) begin : main_seq
 				if (ssi_sr[7]) ssi_sr[5] <= 1'b1; // ROE
 				ssi_sr[7] <= 1'b1;                // RDF
 			end
-			if (ssi_crb[12]) begin // TE
+			if (ssi_crb_hi[1]) begin // TE
 				if (!ssi_lr) ssi_audio_l <= ssi_tx;
 				else         ssi_audio_r <= ssi_tx;
 				ssi_sr[6] <= 1'b1;                // TDE
@@ -1917,17 +1946,14 @@ always @(posedge clk) begin : main_seq
 				if (!d_csr[0] || !(d_next < d_limit)) dmst <= DM_IDLE;
 				else if (!sel_host) begin
 					dma_rx_byte = host_reg_read(dma_hreg);
-					m_req  <= 1'b1;
-					m_addr <= d_next[31:2];
+					m_req <= 1'b1;
 					if (dmst == DM_D2M_WR) begin
 						m_we    <= 1'b1;
-						m_be    <= 4'b1000 >> d_next[1:0];
 						m_din_b <= dma_rx_byte;
 						dmst    <= DM_D2M_ACK;
 					end
 					else begin
 						m_we <= 1'b0;
-						m_be <= 4'hF;
 						dmst <= DM_M2D_ACK;
 					end
 				end
@@ -2131,24 +2157,25 @@ always @(posedge clk) begin : main_seq
 						ssi_sr[7] <= 1'b0;
 
 					// Peripheral write side-effects (X:$FFE0..$FFFF)
+					if (per_ram_we) per_valid[exec_waddr[4:0]] <= 1'b1;
 					if (wr_x_en && (exec_waddr >= 16'hFFC0)) begin
 						case (exec_waddr[5:0])
-							6'h20: per_pbc   <= exec_wdata[0];
-							6'h21: per_pcc   <= exec_wdata[8:0];
-							6'h22: per_pbddr <= exec_wdata[14:0];
-							6'h23: per_pcddr <= exec_wdata[8:0];
-							6'h24: per_pbd   <= exec_wdata[14:0];
-							6'h25: per_pcd   <= exec_wdata[8:0];
-							6'h28: per_hcr   <= exec_wdata[4:0];
-							6'h2B: d_htx_push = 1'b1;
-							6'h2C: ssi_cra   <= exec_wdata[15:0];
-							6'h2D: ssi_crb   <= exec_wdata[15:0];
-							6'h2E: ssi_sr[6] <= 1'b0; // dummy write TSR clears TDE
+							6'h21: per_pcc1   <= exec_wdata[1];
+							6'h23: per_pcddr1 <= exec_wdata[1];
+							6'h25: per_pcd1   <= exec_wdata[1];
+							6'h28: per_hcr    <= exec_wdata[4:0];
+							6'h2B: d_htx_push  = 1'b1;
+							6'h2C: ssi_cra_wl <= exec_wdata[14:13];
+							6'h2D: ssi_crb_hi <= exec_wdata[15:11];
+							6'h2E: ssi_sr[6]  <= 1'b0; // dummy write TSR clears TDE
 							6'h2F: begin ssi_tx <= exec_wdata[23:8]; ssi_sr[6] <= 1'b0; end
-							6'h30: sci_scr   <= exec_wdata[15:0];
-							6'h32: sci_sccr  <= exec_wdata[15:0];
-							6'h3E: per_bcr   <= exec_wdata[15:0];
-							6'h3F: per_ipr   <= exec_wdata[15:0];
+							6'h30: sci_scr12  <= exec_wdata[12];
+							6'h3F: begin
+								ipr_b   <= exec_wdata[4:3];
+								ipr_hi  <= exec_wdata[11:10];
+								ipr_ssi <= exec_wdata[13:12];
+								ipr_sci <= exec_wdata[15:14];
+							end
 							default: ;
 						endcase
 					end
@@ -2304,18 +2331,17 @@ always @(posedge clk) begin : main_seq
 										end
 										24'h000084: begin // RESET (on-chip peripherals)
 											soft_rst_periph = 1'b1;
-											per_ipr  <= 16'd0;
+											per_valid <= per_valid & 32'h4000_003F;
+											ipr_b    <= 2'd0; ipr_hi <= 2'd0; ipr_ssi <= 2'd0; ipr_sci <= 2'd0;
 											per_hcr  <= 5'd0;
 											host_icr <= 8'h00;
 											host_cvr <= 8'h12;
 											host_ivr <= 8'h0F;
 											dma_hreg <= 3'd0;
-											ssi_cra  <= 16'd0;
-											ssi_crb  <= 16'd0;
+											ssi_cra_wl <= 2'd0;
+											ssi_crb_hi <= 5'd0;
 											ssi_sr   <= 8'h40;
-											sci_scr  <= 16'd0;
-											sci_ssr  <= 8'h03;
-											sci_sccr <= 16'd0;
+											sci_scr12 <= 1'b0;
 										end
 										24'h000086: halted_wait <= 1'b1; // WAIT
 										24'h000087: halted_stop <= 1'b1; // STOP
