@@ -42,7 +42,7 @@ module next_enet_dma #(parameter CLK_HZ = 100000000)
 	output reg        m_we,
 	output reg [29:0] m_addr,
 	output reg  [3:0] m_be,
-	output reg [31:0] m_din,
+	output     [31:0] m_din,
 	input      [31:0] m_dout,
 	input             m_ack,
 	input             m_err,
@@ -59,7 +59,7 @@ module next_enet_dma #(parameter CLK_HZ = 100000000)
 	output reg [10:0] btx_len,
 	input      [10:0] btx_addr,      // byte fetch within the frame
 	input             btx_rd,
-	output reg  [7:0] btx_q,
+	output      [7:0] btx_q,
 	output reg        btx_ack,
 	input             btx_done,      // bridge finished with the frame
 
@@ -131,20 +131,21 @@ wire is_rxptr  = (addr[14:4] == 11'h415);      // 0x4150-0x415F
 wire is_txini  = (addr[14:2] == 13'h10C4);     // 0x4310-0x4313
 wire is_rxini  = (addr[14:2] == 13'h10D4);     // 0x4350-0x4353
 
-// MB8795 byte read
-`define MB_READ(a) ( \
-	((a) == 4'h0) ? tx_status : \
-	((a) == 4'h1) ? (tx_mask & 8'hAF) : \
-	((a) == 4'h2) ? rx_status : \
-	((a) == 4'h3) ? (rx_mask & 8'h9F) : \
-	((a) == 4'h4) ? tx_mode : \
-	((a) == 4'h5) ? rx_mode : \
-	((a) == 4'h8) ? mac0 : \
-	((a) == 4'h9) ? mac1 : \
-	((a) == 4'hA) ? mac2 : \
-	((a) == 4'hB) ? mac3 : \
-	((a) == 4'hC) ? mac4 : \
-	((a) == 4'hD) ? mac5 : 8'h00 )
+wire [7:0] mb_rd_even =
+	(addr[3:1] == 3'h0) ? tx_status :
+	(addr[3:1] == 3'h1) ? rx_status :
+	(addr[3:1] == 3'h2) ? tx_mode :
+	(addr[3:1] == 3'h4) ? mac0 :
+	(addr[3:1] == 3'h5) ? mac2 :
+	(addr[3:1] == 3'h6) ? mac4 : 8'h00;
+
+wire [7:0] mb_rd_odd =
+	(addr[3:1] == 3'h0) ? (tx_mask & 8'hAF) :
+	(addr[3:1] == 3'h1) ? (rx_mask & 8'h9F) :
+	(addr[3:1] == 3'h2) ? rx_mode :
+	(addr[3:1] == 3'h4) ? mac1 :
+	(addr[3:1] == 3'h5) ? mac3 :
+	(addr[3:1] == 3'h6) ? mac5 : 8'h00;
 
 // pointer register long read (word offset addr[3:2] within the active group)
 wire [31:0] tx_ptr_q =
@@ -165,7 +166,7 @@ wire [31:0] long_q = is_txcsr  ? {tx_csr, 24'h000000} :
                      is_txini  ? tx_next :
                      is_rxini  ? rx_next : 32'h00000000;
 
-assign rdata = is_mb ? {`MB_READ({addr[3:1], 1'b0}), `MB_READ({addr[3:1], 1'b1})} :
+assign rdata = is_mb ? {mb_rd_even, mb_rd_odd} :
                (addr[1] ? long_q[15:0] : long_q[31:16]);
 
 //----------------------------------------------------------------------------
@@ -173,14 +174,9 @@ assign rdata = is_mb ? {`MB_READ({addr[3:1], 1'b0}), `MB_READ({addr[3:1], 1'b1})
 //----------------------------------------------------------------------------
 
 reg  [7:0] pkt [0:2047];
-
-// single-port discipline so the buffer maps to block RAM: exactly one
-// write site and one registered read site, addresses muxed by state
-reg        pw_we;
-reg [10:0] pw_addr;
-reg  [7:0] pw_data;
 reg  [7:0] pkt_q;
-reg        btx_pending;
+assign btx_q = pkt_q;
+assign m_din = {4{pkt_q}};
 
 reg [11:0] tx_len;               // bytes gathered from memory
 reg [11:0] rx_len;               // bytes pending delivery to memory
@@ -232,8 +228,7 @@ localparam E_IDLE   = 4'd0,
            E_BRX    = 4'd8,
            E_RX_PRE = 4'd9;     // buffer read data settles     // frame streaming in from the bridge
 
-reg [3:0] est;
-reg [10:0] brx_pos;
+(* syn_encoding = "user" *) reg [3:0] est;
 
 assign brx_ready = cable_connected && (est == E_IDLE) &&
                    (rx_len == 0) && !en_stopped;
@@ -256,21 +251,15 @@ wire mb_we  = sel & we & is_mb;
 wire [7:0] mb_wv_e = wdata[15:8];
 wire [7:0] mb_wv_o = wdata[7:0];
 
-task automatic mb_write;
-	input [3:0] a;
+task automatic mb_write_even;
+	input [2:0] a;
 	input [7:0] v;
 	begin
 		case (a)
-			4'h0: begin
-				tx_status <= tx_status & ~(v & 8'h0F);
-			end
-			4'h1: tx_mask <= v;
-			4'h2: rx_status <= rx_status & ~(v & 8'h8F);
-			4'h3: rx_mask <= v;
-			4'h4: tx_mode <= v;
-			4'h5: rx_mode <= v;
-			4'h6: begin
-				// enet_reset(): bit 7 stops and readies, clear starts
+			3'h0: tx_status <= tx_status & ~(v & 8'h0F);
+			3'h1: rx_status <= rx_status & ~(v & 8'h8F);
+			3'h2: tx_mode <= v;
+			3'h3: begin
 				if (v[7]) begin
 					en_stopped <= 1;
 					tx_status <= TXSTAT_READY;
@@ -279,12 +268,25 @@ task automatic mb_write;
 				end
 				else en_stopped <= 0;
 			end
-			4'h8: mac0 <= v;
-			4'h9: mac1 <= v;
-			4'hA: mac2 <= v;
-			4'hB: mac3 <= v;
-			4'hC: mac4 <= v;
-			4'hD: mac5 <= v;
+			3'h4: mac0 <= v;
+			3'h5: mac2 <= v;
+			3'h6: mac4 <= v;
+			default: ;
+		endcase
+	end
+endtask
+
+task automatic mb_write_odd;
+	input [2:0] a;
+	input [7:0] v;
+	begin
+		case (a)
+			3'h0: tx_mask <= v;
+			3'h1: rx_mask <= v;
+			3'h2: rx_mode <= v;
+			3'h4: mac1 <= v;
+			3'h5: mac3 <= v;
+			3'h6: mac5 <= v;
 			default: ;
 		endcase
 	end
@@ -347,7 +349,6 @@ task automatic dma_bus_exception_tx;
 		tx_csr[CSR_BUSEXC] <= 1;
 		tx_len <= 0;
 		btx_req <= 0;
-		btx_pending <= 0;
 		est <= E_IDLE;
 		m_req <= 0;
 	end
@@ -368,15 +369,22 @@ endtask
 
 wire [7:0] csr_or = (be[1] ? wdata[15:8] : 8'h00) | (be[0] ? wdata[7:0] : 8'h00);
 
+wire [7:0] tx_mem_b =
+	(tx_next[1:0] == 2'd0) ? m_dout[31:24] :
+	(tx_next[1:0] == 2'd1) ? m_dout[23:16] :
+	(tx_next[1:0] == 2'd2) ? m_dout[15:8]  : m_dout[7:0];
+wire        pkt_we    = ((est == E_TX_ACK) && m_ack && !m_err && (tx_len < 12'd2047)) ||
+                        ((est == E_BRX)    && brx_valid && (rx_pos[10:0] < 11'd2047));
+wire [10:0] pkt_waddr = (est == E_BRX) ? rx_pos[10:0] : tx_len[10:0];
+wire  [7:0] pkt_wdata = (est == E_BRX) ? brx_data : tx_mem_b;
 wire [10:0] pkt_raddr = (est == E_BTX) ? btx_addr : rx_pos[10:0];
 
 always @(posedge clk) begin
-	if (pw_we) pkt[pw_addr] <= pw_data;
+	if (pkt_we) pkt[pkt_waddr] <= pkt_wdata;
 	pkt_q <= pkt[pkt_raddr];
 end
 
 always @(posedge clk) begin
-	pw_we <= 0;
 	if (reset) begin
 		tx_status <= TXSTAT_READY;
 		tx_mask <= 0; rx_status <= 0; rx_mask <= 0;
@@ -389,9 +397,7 @@ always @(posedge clk) begin
 		rx_next <= 0; rx_limit <= 0; rx_start <= 0; rx_stop <= 0;
 		rx_slimit <= 0;
 		tx_len <= 0; rx_len <= 0; rx_pos <= 0;
-		brx_pos <= 0;
-		btx_req <= 0; btx_len <= 0; btx_q <= 0; btx_ack <= 0;
-		btx_pending <= 0;
+		btx_req <= 0; btx_len <= 0; btx_ack <= 0;
 		est <= E_IDLE;
 		m_req <= 0;
 		tickcnt <= 0;
@@ -403,8 +409,8 @@ always @(posedge clk) begin
 		// CPU register writes
 		//------------------------------------------------------------
 		if (mb_we) begin
-			if (be[1]) mb_write({addr[3:1], 1'b0}, mb_wv_e);
-			if (be[0]) mb_write({addr[3:1], 1'b1}, mb_wv_o);
+			if (be[1]) mb_write_even(addr[3:1], mb_wv_e);
+			if (be[0]) mb_write_odd(addr[3:1], mb_wv_o);
 		end
 
 		if (sel & we & is_txcsr & (csr_or != 0)) csr_cmd_tx(csr_or);
@@ -444,9 +450,26 @@ always @(posedge clk) begin
 		//------------------------------------------------------------
 		// transfer engine
 		//------------------------------------------------------------
+		// Shared destination MAC filter step during byte 0..5 capture
+		if (pkt_we && (pkt_waddr < 11'd6)) begin
+			if (pkt_waddr[2:0] == 3'd0) begin
+				dst_me04 <= (pkt_wdata == mac0);
+				dst_me5  <= 1'b0;
+				dst_bc   <= (pkt_wdata == 8'hFF);
+				dst_mc   <= pkt_wdata[0];
+				dst_lmc  <= pkt_wdata[0] && ((pkt_wdata & 8'hFE) == mac0);
+			end
+			else begin
+				if (pkt_waddr[2:0] < 3'd5) dst_me04 <= dst_me04 && (pkt_wdata == mac_at(pkt_waddr[2:0]));
+				else                       dst_me5  <= (pkt_wdata == mac5);
+				dst_bc <= dst_bc && (pkt_wdata == 8'hFF);
+				if (pkt_waddr[2:0] < 3'd3) dst_lmc <= dst_lmc && (pkt_wdata == mac_at(pkt_waddr[2:0]));
+			end
+		end
+
 		case (est)
 		E_IDLE: if (brx_start && brx_ready) begin
-			brx_pos <= 0;
+			rx_pos <= 0;
 			est <= E_BRX;
 		end
 		else if (tick && !en_stopped) begin
@@ -484,36 +507,12 @@ always @(posedge clk) begin
 			E_TX_ACK: if (m_err) begin
 				dma_bus_exception_tx;
 			end
-			else if (m_ack) begin : tx_ack
-				reg [7:0] b;
+			else if (m_ack) begin
 				m_req <= 0;
-				b = (tx_next[1:0] == 2'd0) ? m_dout[31:24] :
-				    (tx_next[1:0] == 2'd1) ? m_dout[23:16] :
-				    (tx_next[1:0] == 2'd2) ? m_dout[15:8] : m_dout[7:0];
-				if (tx_len < 12'd2047) begin
-					pw_we <= 1;
-					pw_addr <= tx_len[10:0];
-				pw_data <= b;
-				tx_len <= tx_len + 1'd1;
+				if (tx_len < 12'd2047) tx_len <= tx_len + 1'd1;
+				tx_next <= tx_next + 1'd1;
+				est <= E_TX_RD;
 			end
-			if (tx_len < 12'd6) begin
-				if (tx_len == 12'd0) begin
-					dst_me04 <= (b == mac0);
-					dst_me5  <= 1'b0;
-					dst_bc   <= (b == 8'hFF);
-					dst_mc   <= b[0];
-					dst_lmc  <= b[0] && ((b & 8'hFE) == mac0);
-				end
-				else begin
-					if (tx_len[2:0] < 3'd5) dst_me04 <= dst_me04 && (b == mac_at(tx_len[2:0]));
-					else                    dst_me5  <= (b == mac5);
-					dst_bc <= dst_bc && (b == 8'hFF);
-					if (tx_len[2:0] < 3'd3) dst_lmc <= dst_lmc && (b == mac_at(tx_len[2:0]));
-				end
-			end
-			tx_next <= tx_next + 1'd1;
-			est <= E_TX_RD;
-		end
 
 		E_TX_END: begin : tx_end
 			reg [11:0] eff_len;
@@ -557,25 +556,21 @@ always @(posedge clk) begin
 
 		E_BTX: begin
 			// serve the bridge's byte fetches out of the packet buffer;
-			// the read data settles one cycle after the address applies
+			// pkt_q settles one cycle after btx_addr applies
 			btx_ack <= 0;
 			if (!cable_connected) begin
 				btx_req <= 0;
-				btx_pending <= 0;
 				tx_status <= (tx_status | TXSTAT_16COLLS) &
 				             ~(TXSTAT_TX_RECVD | TXSTAT_NET_BUSY);
 				tx_len <= 0;
 				est <= E_IDLE;
 			end
-			else if (btx_pending) begin
-				btx_q <= pkt_q;
+			else if (btx_rd && !btx_ack && !btx_done) begin
 				btx_ack <= 1;
-				btx_pending <= 0;
 			end
-			else if (btx_rd) btx_pending <= 1;
 			if (btx_done) begin
 				btx_req <= 0;
-				btx_pending <= 0;
+				btx_ack <= 0;
 				tx_len <= 0;
 				est <= E_IDLE;
 			end
@@ -583,39 +578,14 @@ always @(posedge clk) begin
 
 		E_BRX: begin
 			// frame streaming in from the bridge into the packet buffer
-			if (brx_valid && brx_pos < 11'd2047) begin
-				pw_we <= 1;
-				pw_addr <= brx_pos;
-				pw_data <= brx_data;
-				if (brx_pos < 11'd6) begin
-					if (brx_pos == 11'd0) begin
-						dst_me04 <= (brx_data == mac0);
-						dst_me5  <= 1'b0;
-						dst_bc   <= (brx_data == 8'hFF);
-						dst_mc   <= brx_data[0];
-						dst_lmc  <= brx_data[0] && ((brx_data & 8'hFE) == mac0);
-					end
-					else begin
-						if (brx_pos[2:0] < 3'd5) dst_me04 <= dst_me04 && (brx_data == mac_at(brx_pos[2:0]));
-						else                     dst_me5  <= (brx_data == mac5);
-						dst_bc <= dst_bc && (brx_data == 8'hFF);
-						if (brx_pos[2:0] < 3'd3) dst_lmc <= dst_lmc && (brx_data == mac_at(brx_pos[2:0]));
-					end
-				end
-				brx_pos <= brx_pos + 1'd1;
-			end
-			if (brx_pos >= brx_len) begin
-				// enet_receive(): filter and queue for RX DMA delivery.
-				// In loopback state the machine is disconnected from the
-				// wire (enet_state() in ethernet.c): the frame is
-				// consumed from the bridge but discarded, which keeps
-				// the boot ROM's quiet-network and address-filter test
-				// phases deterministic on a live LAN.
+			if (brx_valid && rx_pos[10:0] < 11'd2047)
+				rx_pos <= rx_pos + 1'd1;
+			if (rx_pos[10:0] >= brx_len) begin
 				if (pkt_for_me && !loopback && wire_connected) begin
 					tx_status <= tx_status | TXSTAT_NET_BUSY;
-					rx_len <= (({1'b0, brx_pos} < 12'd60) ? 12'd60 : {1'b0, brx_pos}) + 12'd4;
-					rx_pos <= 0;
+					rx_len <= ((rx_pos < 12'd60) ? 12'd60 : rx_pos) + 12'd4;
 				end
+				rx_pos <= 0;
 				est <= E_IDLE;
 			end
 		end
@@ -636,7 +606,6 @@ always @(posedge clk) begin
 					m_we <= 1;
 					m_be <= be_of(rx_next[1:0]);
 					m_addr <= rx_next[31:2];
-					m_din <= {4{pkt_q}};
 					est <= E_RX_ACK;
 				end
 			end
