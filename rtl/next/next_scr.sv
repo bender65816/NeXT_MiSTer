@@ -81,7 +81,16 @@ module next_scr #(
 
 	// soft interrupt levels (INT_SOFT1/INT_SOFT2), level signals
 	output        softint1,
-	output        softint2
+	output        softint2,
+
+	// persistent 32-byte NVRAM host load/save interface (SD slot 6)
+	input         nv_active,
+	input   [4:0] nv_addr,
+	input   [7:0] nv_wdata,
+	input         nv_we,
+	output reg [7:0] nv_rdata,
+	input         nv_loaded,
+	output reg    nv_dirty
 );
 
 reg [7:0] scr2_0, scr2_1, scr2_2, scr2_3;
@@ -312,6 +321,19 @@ endfunction
 wire [7:0] cv_yy = (cv_year >= 8'd130) ? cv_year - 8'd130 :
                    (cv_year >= 8'd30)  ? cv_year - 8'd30  : cv_year + 8'd70;   // (1970+y) mod 100
 
+// BCD calendar leap-year & month-length decode for live midnight rollover:
+// 2-digit BCD {tens, ones} is divisible by 4 iff !ones[0] && (tens[0] == ones[1]).
+wire rtc_is_leap = !t_year[0] && (t_year[4] == t_year[1]);
+reg  [7:0] rtc_last_mday;
+always @(*) case (t_month)
+	8'h02: rtc_last_mday = rtc_is_leap ? 8'h29 : 8'h28;
+	8'h04, 8'h06, 8'h09, 8'h11: rtc_last_mday = 8'h30;
+	default: rtc_last_mday = 8'h31;
+endcase
+
+wire preserve_nvram = nv_loaded && ((boot_sel == 3'd0) || (boot_sel == 3'd4));
+always @(posedge clk) nv_rdata <= nvram[nv_addr];
+
 always @(posedge clk) begin
 	//------------------------------------------------------------
 	// The NVRAM is battery backed on the real machine: it survives a
@@ -322,14 +344,19 @@ always @(posedge clk) begin
 	// command, and checksum the resulting live image.
 	//------------------------------------------------------------
 	boot_init <= 1'b0;
-	if (boot_init || config_reset) begin
+	nv_dirty  <= 1'b0;
+	if (nv_we) begin
+		nvram[nv_addr] <= nv_wdata;
+		ck_run         <= 1'b0;
+	end
+	else if ((boot_init || config_reset) && !preserve_nvram) begin
 		for (i = 18; i < 30; i = i + 1)
 			nvram[i] <= boot_byte(i[4:0], bootdev, cd_unit);
 		ck_run <= 1'b1;
 		ck_k   <= 5'd0;
 		ck_sum <= 20'd0;
 	end
-	else if (ck_run) begin
+	else if (ck_run && !nv_active) begin
 		if (ck_k < 5'd30) begin
 			ck_sum <= ck_sum + {4'd0, nvram[ck_k], nvram[ck_k + 5'd1]};
 			ck_k   <= ck_k + 5'd2;
@@ -349,10 +376,23 @@ always @(posedge clk) begin
 	sec_presc <= sec_tick ? 1'd0 : sec_presc + 1'd1;
 	if (sec_tick) begin
 		if (t_sec == 8'h59) begin
-			t_sec <= 0;
+			t_sec <= 8'h00;
 			if (t_min == 8'h59) begin
-				t_min <= 0;
-				t_hour <= (t_hour == 8'h23) ? 8'h00 : bcd_inc(t_hour);
+				t_min <= 8'h00;
+				if (t_hour == 8'h23) begin
+					t_hour <= 8'h00;
+					t_wday <= (t_wday == 8'h07) ? 8'h01 : (t_wday + 8'h01);
+					if (t_mday == rtc_last_mday) begin
+						t_mday <= 8'h01;
+						if (t_month == 8'h12) begin
+							t_month <= 8'h01;
+							t_year  <= (t_year == 8'h99) ? 8'h00 : bcd_inc(t_year);
+						end
+						else t_month <= bcd_inc(t_month);
+					end
+					else t_mday <= bcd_inc(t_mday);
+				end
+				else t_hour <= bcd_inc(t_hour);
 			end
 			else t_min <= bcd_inc(t_min);
 		end
@@ -449,6 +489,7 @@ always @(posedge clk) begin
 								7'h20: t_sec  <= rtc_wr_byte;
 								7'h21: t_min  <= rtc_wr_byte;
 								7'h22: t_hour <= rtc_wr_byte;
+								7'h23: t_wday <= rtc_wr_byte;
 								7'h24: t_mday <= rtc_wr_byte;
 								7'h25: t_month<= rtc_wr_byte;
 								7'h26: t_year <= rtc_wr_byte;
@@ -457,7 +498,10 @@ always @(posedge clk) begin
 								default: ;
 							endcase
 						end
-						else nvram[rtc_addr[4:0]] <= {rtc_val_cur[6:0], rtc_bit_in};
+						else if (!nv_we) begin
+							nvram[rtc_addr[4:0]] <= {rtc_val_cur[6:0], rtc_bit_in};
+							nv_dirty <= 1'b1;
+						end
 					end
 					// address auto-increment with the wrap rules from
 					// oldrtc_interface_io()

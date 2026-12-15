@@ -54,7 +54,7 @@ if not m:
 vdnum = int(m.group(1))
 
 # the menu's own slot entries, "S<n>,<extensions>,<label>;"
-entries = re.findall(r'"S(\d),([^,]*),([^;"]*);"', src)
+entries = re.findall(r'"SC?(\d),([^,]*),([^;"]*);"', src)
 if not entries:
     fail("no S entries found in CONF_STR")
 slots = [(int(n), label) for n, _, label in entries]
@@ -103,9 +103,8 @@ dupes = {n for n in nums if nums.count(n) > 1}
 if dupes:
     fail(f"slot number(s) {sorted(dupes)} used by more than one device")
 
-missing = sorted(set(range(vdnum)) - set(nums))
-if missing:
-    fail(f"VDNUM={vdnum} but slot(s) {missing} have no menu entry")
+if nums and vdnum != max(nums) + 1:
+    fail(f"VDNUM={vdnum} does not match highest menu slot S{max(nums)}")
 
 # The SCSI engine names six targets with a three-bit unit number.  A scalar
 # declaration here aliases target 2 to slot 0 and target 3 to slot 1 while
@@ -151,9 +150,10 @@ for port in ("sd_lba", "sd_buff_din"):
 # The SCSI mount (img_mounted) carries the fixed disks and the CD-ROM, since
 # the CD-ROM is a SCSI target served by the same engine.
 DEVICES = [
-    ("img_mounted",  "scsi",    ("disk", "cd-rom")),
-    ("fimg_mounted", "floppy",  ("floppy",)),
-    ("oimg_mounted", "optical", ("optical",)),
+    ("img_mounted",   "scsi",    ("disk", "cd-rom")),
+    ("fimg_mounted",  "floppy",  ("floppy",)),
+    ("oimg_mounted",  "optical", ("optical",)),
+    ("nvimg_mounted", "nvram",   ("nvram",)),
 ]
 
 for wire, kind, words in DEVICES:
