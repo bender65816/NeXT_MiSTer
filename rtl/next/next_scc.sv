@@ -42,9 +42,9 @@ module next_scc #(
 	// 32-bit RAM master port (for CHANNEL_SCC DMA)
 	output reg        m_req,
 	output reg        m_we,
-	output reg [29:0] m_addr,
-	output reg  [3:0] m_be,
-	output reg [31:0] m_din,
+	output     [29:0] m_addr,
+	output      [3:0] m_be,
+	output     [31:0] m_din,
 	input      [31:0] m_dout,
 	input             m_ack,
 	input             m_err,
@@ -62,45 +62,79 @@ module next_scc #(
 
 //----------------------------------------------------------------------------
 // Fractional clock-enable generators (3.6864 MHz, 4.0 MHz, 10.0 MHz)
+// Reduced-fraction accumulators at 28 MHz (576/4375, 1/7, 5/14) save 61 FFs
+// and six 28-bit adders while producing bit-exact strobes.
 //----------------------------------------------------------------------------
-localparam [26:0] HZ_3684 = 27'd3686400;
-localparam [26:0] HZ_4000 = 27'd4000000;
-localparam [26:0] HZ_10M  = 27'd10000000;
-localparam [26:0] HZ_CLK  = CLK_HZ;
-
-reg [26:0] acc_3684, acc_4000, acc_10m;
-reg        en_3684,  en_4000,  en_10m;
-
-always @(posedge clk) begin
-	if (reset) begin
-		acc_3684 <= 27'd0; acc_4000 <= 27'd0; acc_10m <= 27'd0;
-		en_3684  <= 1'b0;  en_4000  <= 1'b0;  en_10m  <= 1'b0;
-	end else begin
-		if (acc_3684 + HZ_3684 >= HZ_CLK) begin
-			acc_3684 <= acc_3684 + HZ_3684 - HZ_CLK;
-			en_3684  <= 1'b1;
+reg en_3684, en_4000, en_10m;
+generate if (CLK_HZ == 28000000) begin : g_clk28m
+	reg [12:0] acc_3684;
+	reg  [2:0] cnt_4000;
+	reg  [3:0] acc_10m;
+	always @(posedge clk) begin
+		if (reset) begin
+			acc_3684 <= 13'd0; cnt_4000 <= 3'd0; acc_10m <= 4'd0;
+			en_3684  <= 1'b0;  en_4000  <= 1'b0; en_10m  <= 1'b0;
 		end else begin
-			acc_3684 <= acc_3684 + HZ_3684;
-			en_3684  <= 1'b0;
-		end
+			if (acc_3684 >= 13'd3799) begin
+				acc_3684 <= acc_3684 - 13'd3799;
+				en_3684  <= 1'b1;
+			end else begin
+				acc_3684 <= acc_3684 + 13'd576;
+				en_3684  <= 1'b0;
+			end
 
-		if (acc_4000 + HZ_4000 >= HZ_CLK) begin
-			acc_4000 <= acc_4000 + HZ_4000 - HZ_CLK;
-			en_4000  <= 1'b1;
-		end else begin
-			acc_4000 <= acc_4000 + HZ_4000;
-			en_4000  <= 1'b0;
-		end
+			if (cnt_4000 == 3'd6) begin
+				cnt_4000 <= 3'd0;
+				en_4000  <= 1'b1;
+			end else begin
+				cnt_4000 <= cnt_4000 + 3'd1;
+				en_4000  <= 1'b0;
+			end
 
-		if (acc_10m + HZ_10M >= HZ_CLK) begin
-			acc_10m <= acc_10m + HZ_10M - HZ_CLK;
-			en_10m  <= 1'b1;
-		end else begin
-			acc_10m <= acc_10m + HZ_10M;
-			en_10m  <= 1'b0;
+			if (acc_10m >= 4'd9) begin
+				acc_10m <= acc_10m - 4'd9;
+				en_10m  <= 1'b1;
+			end else begin
+				acc_10m <= acc_10m + 4'd5;
+				en_10m  <= 1'b0;
+			end
 		end
 	end
-end
+end else begin : g_clk_gen
+	localparam [26:0] HZ_3684 = 27'd3686400;
+	localparam [26:0] HZ_4000 = 27'd4000000;
+	localparam [26:0] HZ_10M  = 27'd10000000;
+	localparam [26:0] HZ_CLK  = CLK_HZ;
+	reg [26:0] acc_3684, acc_4000, acc_10m;
+	always @(posedge clk) begin
+		if (reset) begin
+			acc_3684 <= 27'd0; acc_4000 <= 27'd0; acc_10m <= 27'd0;
+			en_3684  <= 1'b0;  en_4000  <= 1'b0;  en_10m  <= 1'b0;
+		end else begin
+			if (acc_3684 + HZ_3684 >= HZ_CLK) begin
+				acc_3684 <= acc_3684 + HZ_3684 - HZ_CLK;
+				en_3684  <= 1'b1;
+			end else begin
+				acc_3684 <= acc_3684 + HZ_3684;
+				en_3684  <= 1'b0;
+			end
+			if (acc_4000 + HZ_4000 >= HZ_CLK) begin
+				acc_4000 <= acc_4000 + HZ_4000 - HZ_CLK;
+				en_4000  <= 1'b1;
+			end else begin
+				acc_4000 <= acc_4000 + HZ_4000;
+				en_4000  <= 1'b0;
+			end
+			if (acc_10m + HZ_10M >= HZ_CLK) begin
+				acc_10m <= acc_10m + HZ_10M - HZ_CLK;
+				en_10m  <= 1'b1;
+			end else begin
+				acc_10m <= acc_10m + HZ_10M;
+				en_10m  <= 1'b0;
+			end
+		end
+	end
+end endgenerate
 
 //----------------------------------------------------------------------------
 // Serial Interface Clock Select register (0x02018004)
@@ -228,6 +262,10 @@ assign rdata = sel     ? (addr2 ? (addr1 ? 16'h0000 : {clksel, 8'h00}) : {scc_do
 //----------------------------------------------------------------------------
 // CHANNEL_SCC DMA register & transfer engine
 //----------------------------------------------------------------------------
+assign m_addr = d_next[31:2];
+assign m_be   = m_we ? (4'b1000 >> d_next[1:0]) : 4'hF;
+assign m_din  = {4{dma_byte}};
+
 wire [31:0] next_plus1 = d_next + 32'd1;
 
 task automatic dma_finish_or_chain;
@@ -266,9 +304,6 @@ always @(posedge clk) begin
 		dma_byte <= 8'h00;
 		m_req    <= 1'b0;
 		m_we     <= 1'b0;
-		m_addr   <= 30'd0;
-		m_be     <= 4'h0;
-		m_din    <= 32'd0;
 	end else begin
 		//----------------------------------------------------------------
 		// DMA engine
@@ -282,15 +317,11 @@ always @(posedge clk) begin
 						dma_ch_a <= dma_tx_req_a;
 						m_req    <= 1'b1;
 						m_we     <= 1'b0;
-						m_be     <= 4'hF;
-						m_addr   <= d_next[31:2];
 						dst      <= D_TX_RD;
 					end else if (dma_pop) begin
 						m_req    <= 1'b1;
 						m_we     <= 1'b1;
-						m_addr   <= d_next[31:2];
-						m_be     <= 4'b1000 >> d_next[1:0];
-						m_din    <= {4{scc_dout}};
+						dma_byte <= scc_dout;
 						dst      <= D_RX_WR;
 					end
 				end

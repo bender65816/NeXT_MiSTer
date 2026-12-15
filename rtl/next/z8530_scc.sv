@@ -806,21 +806,67 @@ always @(posedge clk or negedge reset_n) begin
 end
 
 //----------------------------------------------------------------------------
-// Synchronous 4-byte FIFOs (no combinational async-reset gates)
+// TX 1-byte buffers (TX_DATASHEET) & RX 4-byte MLAB FIFOs
 //----------------------------------------------------------------------------
-scc_sync_fifo #(.DW(8), .AW(2)) u_tx_fifo_a (
-    .clk(clk), .rst_n(reset_n), .sclr(chreset_a_cmd),
-    .wen(tx_fifo_wen_a && !tx_fifo_wfull_a), .wdata(data_in),
-    .wfull(tx_fifo_wfull_a), .wempty(tx_fifo_wempty_a),
-    .ren(tx_fifo_ren_a), .rdata(tx_fifo_rdata_a), .rempty(tx_fifo_rempty_a)
-);
+generate if (TX_DATASHEET != 0) begin : g_tx_1b
+    reg [7:0] tx_buf_a, tx_buf_b;
+    reg       tx_full_a, tx_full_b;
 
-scc_sync_fifo #(.DW(8), .AW(2)) u_tx_fifo_b (
-    .clk(clk), .rst_n(reset_n), .sclr(chreset_b_cmd),
-    .wen(tx_fifo_wen_b && !tx_fifo_wfull_b), .wdata(data_in),
-    .wfull(tx_fifo_wfull_b), .wempty(tx_fifo_wempty_b),
-    .ren(tx_fifo_ren_b), .rdata(tx_fifo_rdata_b), .rempty(tx_fifo_rempty_b)
-);
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            tx_buf_a  <= 8'd0;
+            tx_full_a <= 1'b0;
+            tx_buf_b  <= 8'd0;
+            tx_full_b <= 1'b0;
+        end else begin
+            if (chreset_a_cmd) begin
+                tx_full_a <= 1'b0;
+            end else begin
+                if (tx_fifo_wen_a && (!tx_full_a || tx_fifo_ren_a)) begin
+                    tx_buf_a  <= data_in;
+                    tx_full_a <= 1'b1;
+                end else if (tx_fifo_ren_a) begin
+                    tx_full_a <= 1'b0;
+                end
+            end
+
+            if (chreset_b_cmd) begin
+                tx_full_b <= 1'b0;
+            end else begin
+                if (tx_fifo_wen_b && (!tx_full_b || tx_fifo_ren_b)) begin
+                    tx_buf_b  <= data_in;
+                    tx_full_b <= 1'b1;
+                end else if (tx_fifo_ren_b) begin
+                    tx_full_b <= 1'b0;
+                end
+            end
+        end
+    end
+
+    assign tx_fifo_wfull_a  = tx_full_a;
+    assign tx_fifo_wempty_a = ~tx_full_a;
+    assign tx_fifo_rempty_a = ~tx_full_a;
+    assign tx_fifo_rdata_a  = tx_buf_a;
+
+    assign tx_fifo_wfull_b  = tx_full_b;
+    assign tx_fifo_wempty_b = ~tx_full_b;
+    assign tx_fifo_rempty_b = ~tx_full_b;
+    assign tx_fifo_rdata_b  = tx_buf_b;
+end else begin : g_tx_4b
+    scc_sync_fifo #(.DW(8), .AW(2)) u_tx_fifo_a (
+        .clk(clk), .rst_n(reset_n), .sclr(chreset_a_cmd),
+        .wen(tx_fifo_wen_a && !tx_fifo_wfull_a), .wdata(data_in),
+        .wfull(tx_fifo_wfull_a), .wempty(tx_fifo_wempty_a),
+        .ren(tx_fifo_ren_a), .rdata(tx_fifo_rdata_a), .rempty(tx_fifo_rempty_a)
+    );
+
+    scc_sync_fifo #(.DW(8), .AW(2)) u_tx_fifo_b (
+        .clk(clk), .rst_n(reset_n), .sclr(chreset_b_cmd),
+        .wen(tx_fifo_wen_b && !tx_fifo_wfull_b), .wdata(data_in),
+        .wfull(tx_fifo_wfull_b), .wempty(tx_fifo_wempty_b),
+        .ren(tx_fifo_ren_b), .rdata(tx_fifo_rdata_b), .rempty(tx_fifo_rempty_b)
+    );
+end endgenerate
 
 scc_sync_fifo #(.DW(8), .AW(2)) u_rx_fifo_a (
     .clk(clk), .rst_n(reset_n), .sclr(chreset_a_cmd),
@@ -1211,7 +1257,7 @@ module scc_sync_fifo #(
     output wire          rempty
 );
     localparam DEPTH = 1 << AW;
-    reg [DW-1:0] mem [0:DEPTH-1];
+    (* ramstyle = "MLAB, no_rw_check" *) reg [DW-1:0] mem [0:DEPTH-1];
     reg [AW:0]   wbin, rbin;
 
     wire do_write = wen && !wfull;
