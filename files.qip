@@ -61,6 +61,8 @@ if {[info exists ::env(NEXT_FIT_QUADRA)] && $::env(NEXT_FIT_QUADRA) eq "1"} {
 	# Linux midilink / FluidSynth MIDI audio).
 	set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ADAPTIVE=1"
 	set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_YC=1"
+	set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_SHADOWMASK=1"
+	set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_VGA_OSD=1"
 	# NEXT_SEED=<n> walks the fitter seed: at 94% ALMs a netlist change can
 	# fail to route on one seed and close on the next (MacQuadra800 keeps a
 	# log of the same in its qsf).
