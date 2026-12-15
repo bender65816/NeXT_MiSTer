@@ -26,6 +26,7 @@ next_system #(.CLK_HZ(1000000),.CLK_REAL_HZ(1000000),
  .ram_req(req),.ram_we(we),.ram_be(be),.ram_addr(addr),.ram_din(wd),.ram_dout(rd),.ram_ack(ack),
  .btx_addr(11'd0),.btx_rd(1'b0),.btx_done(1'b0),.brx_start(1'b0),
  .brx_len(11'd0),.brx_valid(1'b0),.brx_data(8'd0),
+ .scc_rxd_a(1'b1),.scc_rxd_b(1'b1),
  .audio_in(16'sd0),.audio_l(aud_l),.audio_r(aud_r),.dbg_pc(pc),.dbg_halted(halted));
 always @(posedge clk) if (!reset) begin
  if (aud_l > peak_pos) peak_pos <= aud_l;
