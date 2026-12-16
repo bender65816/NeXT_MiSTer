@@ -204,6 +204,7 @@ wire        cinv_req, cinv_ic, cinv_dc, cinv_done;
 
 // control registers and PTEST/PFLUSH sideband
 wire [31:0] w_tc, w_urp, w_srp, w_itt0, w_itt1, w_dtt0, w_dtt1;
+wire        w_tc_we, w_mmu_cfg_we;
 wire        pt_req, pt_write, pt_done;
 wire [31:0] pt_addr, pt_mmusr;
 wire  [2:0] pt_fcw;
@@ -246,6 +247,8 @@ ap040_core #(
 	.itt1_out(w_itt1),
 	.dtt0_out(w_dtt0),
 	.dtt1_out(w_dtt1),
+	.tc_we_out(w_tc_we),
+	.mmu_cfg_we_out(w_mmu_cfg_we),
 	.pt_req(pt_req),
 	.pt_write(pt_write),
 	.pt_addr(pt_addr),
@@ -290,6 +293,8 @@ ap040_mmu mmu (
 	.itt1(w_itt1),
 	.dtt0(w_dtt0),
 	.dtt1(w_dtt1),
+	.tc_we(w_tc_we),
+	.mmu_cfg_we(w_mmu_cfg_we),
 
 	.c_req(mem_req),
 	.c_write(mem_write),

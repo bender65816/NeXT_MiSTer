@@ -184,21 +184,25 @@ reg [15:0] pc, sr, la, lc, lc_save;
 reg  [7:0] omr;
 reg  [5:0] sp;
 reg [15:0] ssh, ssl;
-(* ramstyle = "MLAB, no_rw_check" *) reg [15:0] stack_h [0:15];
-(* ramstyle = "MLAB, no_rw_check" *) reg [15:0] stack_l [0:15];
+(* ramstyle = "M10K, no_rw_check" *) reg [3:0][7:0] stack_ram [0:15];
+reg [31:0] stk_q;
+reg  [3:0] stk_ridx_q;
+reg        stk_h_we, stk_l_we;
+reg [15:0] stk_h_wd, stk_l_wd;
+reg  [3:0] stk_wa;
 reg [15:1] stk_h_valid, stk_l_valid;
 reg  [1:0] stk2_mode;
+reg        stk2_rdy;
 reg        pend_stk2;
 reg        stk2_lf;
 
 `ifdef VERILATOR
 initial begin
 	for (mi = 0; mi < 16; mi = mi + 1) begin
-		stack_h[mi] = 16'd0;
-		stack_l[mi] = 16'd0;
-		r_mlab[mi]  = 16'd0;
-		n_mlab[mi]  = 16'd0;
-		m_mlab[mi]  = 16'hFFFF;
+		stack_ram[mi] = 32'd0;
+		r_mlab[mi]    = 16'd0;
+		n_mlab[mi]    = 16'd0;
+		m_mlab[mi]    = 16'hFFFF;
 	end
 end
 `endif
@@ -1569,13 +1573,13 @@ always @(*) begin : mem_write_decode
 end
 
 //----------------------------------------------------------------------------
-// Split 16x16 MLAB Hardware Stack (Zero Read-During-Write Collisions!)
+// Synchronous 16x32 M10K Hardware Stack (Frees 2 MLAB LABs + 16:1 Read Muxes)
 //----------------------------------------------------------------------------
 wire [4:0]  sp_inc1  = {1'b0, sp[3:0]} + 5'd1;
 wire [4:0]  sp_dec1  = {1'b0, sp[3:0]} - 5'd1;
 wire [3:0]  stk_ridx = (cstate == C_STK2 && stk2_mode[1]) ? sp[3:0] : sp_dec1[3:0];
-wire [15:0] stk_rh   = (stk_ridx == 4'd0 || !stk_h_valid[stk_ridx]) ? 16'd0 : stack_h[stk_ridx];
-wire [15:0] stk_rl   = (stk_ridx == 4'd0 || !stk_l_valid[stk_ridx]) ? 16'd0 : stack_l[stk_ridx];
+wire [15:0] stk_rh   = (stk_ridx_q == 4'd0 || !stk_h_valid[stk_ridx_q]) ? 16'd0 : stk_q[31:16];
+wire [15:0] stk_rl   = (stk_ridx_q == 4'd0 || !stk_l_valid[stk_ridx_q]) ? 16'd0 : stk_q[15:0];
 
 task automatic cpu_write_reg;
 	input  [5:0] rn;
@@ -1640,7 +1644,7 @@ task automatic reset_dsp_core;
 		pc <= 16'd0; sr <= 16'd0; la <= 16'd0; lc <= 16'd0; lc_save <= 16'd0;
 		omr <= 8'd0; sp <= 6'd0; ssh <= 16'd0; ssl <= 16'd0;
 		stk_h_valid <= 15'd0; stk_l_valid <= 15'd0;
-		stk2_mode <= 2'd0; pend_stk2 <= 1'b0; stk2_lf <= 1'b0;
+		stk2_mode <= 2'd0; stk2_rdy <= 1'b0; pend_stk2 <= 1'b0; stk2_lf <= 1'b0;
 		cur_mode <= 2'd0; mode_wait <= 2'd0;
 		loop_rep <= 1'b0; running <= 1'b0;
 		halted_wait <= 1'b0; halted_stop <= 1'b0;
@@ -1688,9 +1692,8 @@ always @(posedge clk) begin : main_seq
 	reg  [2:0] r_mem_wa, n_mem_wa, m_mem_wa;
 	reg [15:0] r_mem_wd, n_mem_wd, m_mem_wd;
 	reg  [5:0] rw_dst;
-	reg        stk_push, stk_pop, stk_pop_do, stk_h_we, stk_l_we;
-	reg [15:0] stk_ph, stk_pl, stk_h_wd, stk_l_wd;
-	reg  [3:0] stk_wa;
+	reg        stk_push, stk_pop, stk_pop_do;
+	reg [15:0] stk_ph, stk_pl;
 	reg [31:0] d_next_p1;
 
 	h_tx_commit     = 1'b0;
@@ -2698,22 +2701,27 @@ always @(posedge clk) begin : main_seq
 				end
 
 				C_STK2: begin
-					case (stk2_mode)
-						2'd0: stk_pop = 1'b1;
-						2'd1: begin
-							stk_push = 1'b1;
-							stk_ph   = pc;
-							stk_pl   = {stk2_lf, sr[14:0]};
-						end
-						2'd2: begin
-							ssh <= stk_rh;
-							ssl <= stk_rl;
-						end
-						2'd3: begin
-							ssl <= stk_rl;
-						end
-					endcase
-					cstate <= C_FETCH;
+					if (!stk2_rdy && (stk2_mode != 2'd1)) begin
+						stk2_rdy <= 1'b1;
+					end else begin
+						stk2_rdy <= 1'b0;
+						case (stk2_mode)
+							2'd0: stk_pop = 1'b1;
+							2'd1: begin
+								stk_push = 1'b1;
+								stk_ph   = pc;
+								stk_pl   = {stk2_lf, sr[14:0]};
+							end
+							2'd2: begin
+								ssh <= stk_rh;
+								ssl <= stk_rl;
+							end
+							2'd3: begin
+								ssl <= stk_rl;
+							end
+						endcase
+						cstate <= C_FETCH;
+					end
 				end
 
 				default: cstate <= C_FETCH;
@@ -2826,14 +2834,9 @@ always @(posedge clk) begin : main_seq
 				end
 			end
 
-			if (stk_h_we) begin
-				stack_h[stk_wa]     <= stk_h_wd;
-				stk_h_valid[stk_wa] <= 1'b1;
-			end
-			if (stk_l_we) begin
-				stack_l[stk_wa]     <= stk_l_wd;
-				stk_l_valid[stk_wa] <= 1'b1;
-			end
+			if (stk_h_we) stk_h_valid[stk_wa] <= 1'b1;
+			if (stk_l_we) stk_l_valid[stk_wa] <= 1'b1;
+			stk_ridx_q <= stk_ridx;
 
 			if (r_pwe) begin r_mlab[{1'b0, r_pwa}] <= r_pwd; r_valid[r_pwa] <= 1'b1; end
 			r_pwe <= r_mem_we;
@@ -2848,6 +2851,20 @@ always @(posedge clk) begin : main_seq
 			if (m_mem_we) begin m_pwa <= m_mem_wa; m_pwd <= m_mem_wd; end
 		end
 	end
+end
+
+wire stk_ram_h_we = !reset && scr2_dsp_reset_n && stk_h_we;
+wire stk_ram_l_we = !reset && scr2_dsp_reset_n && stk_l_we;
+always @(posedge clk) begin
+	if (stk_ram_h_we) begin
+		stack_ram[stk_wa][3] <= stk_h_wd[15:8];
+		stack_ram[stk_wa][2] <= stk_h_wd[7:0];
+	end
+	if (stk_ram_l_we) begin
+		stack_ram[stk_wa][1] <= stk_l_wd[15:8];
+		stack_ram[stk_wa][0] <= stk_l_wd[7:0];
+	end
+	stk_q <= stack_ram[stk_ridx];
 end
 
 endmodule

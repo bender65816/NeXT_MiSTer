@@ -1257,7 +1257,7 @@ module scc_sync_fifo #(
     output wire          rempty
 );
     localparam DEPTH = 1 << AW;
-    (* ramstyle = "MLAB, no_rw_check" *) reg [DW-1:0] mem [0:DEPTH-1];
+    (* ramstyle = "logic" *) reg [DW-1:0] mem [0:DEPTH-1];
     reg [AW:0]   wbin, rbin;
 
     wire do_write = wen && !wfull;
