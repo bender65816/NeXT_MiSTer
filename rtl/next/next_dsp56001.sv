@@ -234,7 +234,10 @@ reg  [4:0] ssi_crb_hi;           // ssi_crb[15:11]
 reg  [7:0] ssi_sr;               // [7]=RDF [6]=TDE [5]=ROE [4]=TUE [3]=RFS [2]=TFS
 reg [15:0] ssi_tx;
 reg [23:0] ssi_rx;
-reg        sci_scr12;
+reg        sci_scr12, sci_tmie, pend_sci_tmr;
+reg [11:0] sci_cd;
+reg        sci_scp, sci_ext;
+reg [20:0] sci_cnt;
 `ifdef VERILATOR
 wire       per_pbc = per_valid[0] & per_ram[0][0];
 `endif
@@ -568,7 +571,7 @@ always @(*) begin
 			2'd3: rp1_sel = REG_B;
 		endcase
 	end
-	else if (ir[23:18] == 6'b0100_00) begin
+	else if (ir[23:20] == 4'h4 && !ir[18]) begin
 		case ({ir[19], ir[17:16]})
 			3'd0: rp1_sel = REG_A1;
 			3'd1: rp1_sel = REG_B1;
@@ -958,7 +961,7 @@ reg  [3:0] irq_clr_id; // 1=illegal, 2=stk, 3=trace, 4=swi, 5=irqa, 6=irqb, 7=hc
 
 always @(*) begin : irq_arb
 	reg [1:0] ipl_b, ipl_hi, ipl_ssi, ipl_sci, lvl;
-	reg       m_irqb, m_hcmd, m_hrx, m_htx, m_srx, m_stx, m_scitx;
+	reg       m_irqb, m_hcmd, m_hrx, m_htx, m_srx, m_stx, m_scitx, m_scitmr;
 	integer   lv;
 	irq_valid  = 1'b0;
 	irq_vec    = 16'd0;
@@ -992,8 +995,9 @@ always @(*) begin : irq_arb
 				m_hrx   = (ipl_hi  == lvl) && hsr_hrdf    && per_hcr[0];
 				m_htx   = (ipl_hi  == lvl) && hsr_htde    && per_hcr[1];
 				m_srx   = (ipl_ssi == lvl) && ssi_sr[7]   && ssi_crb_hi[4];
-				m_stx   = (ipl_ssi == lvl) && ssi_sr[6]   && ssi_crb_hi[3];
-				m_scitx = (ipl_sci == lvl) && sci_scr12;
+				m_stx    = (ipl_ssi == lvl) && ssi_sr[6]   && ssi_crb_hi[3];
+				m_scitx  = (ipl_sci == lvl) && sci_scr12;
+				m_scitmr = (ipl_sci == lvl) && sci_tmie && pend_sci_tmr;
 				if (m_irqb) begin
 					irq_valid = 1'b1; irq_vec = 16'h000A; irq_ipl = lvl; irq_clr_id = 4'd6;
 				end
@@ -1014,6 +1018,9 @@ always @(*) begin : irq_arb
 				end
 				else if (m_scitx) begin
 					irq_valid = 1'b1; irq_vec = 16'h0018; irq_ipl = lvl;
+				end
+				else if (m_scitmr) begin
+					irq_valid = 1'b1; irq_vec = 16'h001C; irq_ipl = lvl; irq_clr_id = 4'd8;
 				end
 			end
 		end
@@ -1043,7 +1050,7 @@ always @(*) begin : pre_decode
 	dec_rd_x     = 1'b0;
 	dec_rd_y     = 1'b0;
 	dec_rd_p     = 1'b0;
-	is_pm4x      = (ir_w[23:20] == 4'h4) && !ir_w[19] && !ir_w[18];
+	is_pm4x      = (ir_w[23:20] == 4'h4) && !ir_w[18];
 	is_do_rep    = (ir_w[23:16] == 8'h06);
 	is_b_j       = (ir_w[23:17] == 7'b0000_101);
 
@@ -1424,17 +1431,31 @@ end
 (* keep = 1 *) wire [23:0] mv_data = mv_data_r;
 assign exec_wdata = wr_use_mv ? mv_data : rp1_out;
 
+wire ir_par_alu_ill = ((ir >= 24'h100000) || (ir[23:17] == 7'b0000_100 && !ir[14])) &&
+                      (ir[7:0] == 8'h04 || ir[7:0] == 8'h08 || ir[7:0] == 8'h0C ||
+                       ir[7:0] == 8'h15 || ir[7:0] == 8'h1D);
+
 always @(*) begin
-	case ({!ir[23], ir[17:16]})
-		3'd0: wb2_y_data = reg_y0;
-		3'd1: wb2_y_data = reg_y1;
-		3'd2: wb2_y_data = lim_a_w[23:0];
-		3'd3: wb2_y_data = lim_b_w[23:0];
-		3'd4: wb2_y_data = reg_a0;
-		3'd5: wb2_y_data = reg_b0;
-		3'd6: wb2_y_data = reg_x0;
-		3'd7: wb2_y_data = reg_y0;
-	endcase
+	if (ir[23]) begin
+		case (ir[17:16])
+			2'd0: wb2_y_data = reg_y0;
+			2'd1: wb2_y_data = reg_y1;
+			2'd2: wb2_y_data = lim_a_w[23:0];
+			2'd3: wb2_y_data = lim_b_w[23:0];
+		endcase
+	end
+	else begin
+		case ({ir[19], ir[17:16]})
+			3'd0: wb2_y_data = reg_a0;
+			3'd1: wb2_y_data = reg_b0;
+			3'd2: wb2_y_data = reg_x0;
+			3'd3: wb2_y_data = reg_y0;
+			3'd4: wb2_y_data = lim_a_w[24] ? (lim_a_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_a0;
+			3'd5: wb2_y_data = lim_b_w[24] ? (lim_b_w[23] ? 24'h000000 : 24'hFFFFFF) : reg_b0;
+			3'd6: wb2_y_data = lim_b_w[23:0];
+			3'd7: wb2_y_data = lim_a_w[23:0];
+		endcase
+	end
 end
 
 reg exec_lim_set;
@@ -1451,9 +1472,12 @@ always @(*) begin : mem_write_decode
 	wb2_y_addr   = ir[23] ? ea2_addr : ea1_addr;
 	exec_lim_set = 1'b0;
 
-	is_pm4x = (ir[23:20] == 4'h4) && !ir[19] && !ir[18];
+	is_pm4x = (ir[23:20] == 4'h4) && !ir[18];
 
-	if (ir[23]) begin
+	if (ir_par_alu_ill) begin
+		// Undefined parallel ALU opcodes trap to $003E without writing memory or SR.L
+	end
+	else if (ir[23]) begin
 		if (!ir[15]) begin
 			wr_x_en      = 1'b1;
 			exec_lim_set = rp1_lim;
@@ -1482,7 +1506,7 @@ always @(*) begin : mem_write_decode
 		if (!ir[15]) begin
 			wr_x_en      = 1'b1;
 			wr_wb2_en    = 1'b1;
-			exec_lim_set = rp1_lim;
+			exec_lim_set = rp1_lim | (ir[19] && ir[17] && (lim_a_w[24] | lim_b_w[24]));
 		end
 	end
 	else if (ir[23:22] == 2'b01) begin
@@ -1659,7 +1683,8 @@ task automatic reset_dsp_core;
 		ipr_b    <= 2'd0; ipr_hi <= 2'd0; ipr_ssi <= 2'd0; ipr_sci <= 2'd0;
 		ssi_cra_wl <= 2'd0; ssi_crb_hi <= 5'd0; ssi_sr <= 8'h40;
 		ssi_tx   <= 16'd0; ssi_rx <= 24'd0;
-		sci_scr12 <= 1'b0;
+		sci_scr12 <= 1'b0; sci_tmie <= 1'b0; pend_sci_tmr <= 1'b0;
+		sci_cd <= 12'd0; sci_scp <= 1'b0; sci_ext <= 1'b0; sci_cnt <= 21'd0;
 
 		host_icr <= 8'h00; host_cvr <= 8'h12; host_ivr <= 8'h0F;
 		host_tx <= 24'd0; dsp_hrx <= 24'd0; dsp_htx <= 24'd0; host_rx <= 24'd0;
@@ -1836,6 +1861,16 @@ always @(posedge clk) begin : main_seq
 			ssi_audio_r <= 16'sd0;
 		end
 
+		if (scr2_dsp_reset_n && running && !halted_stop && !sci_ext) begin
+			if (sci_cnt >= (sci_scp ? {sci_cd, 9'h1FF} : {3'd0, sci_cd, 6'h3F})) begin
+				sci_cnt <= 21'd0;
+				if (sci_tmie) pend_sci_tmr <= 1'b1;
+			end
+			else begin
+				sci_cnt <= sci_cnt + 21'd1;
+			end
+		end
+
 		//--------------------------------------------------------------------
 		// 2. 68040 CPU Accesses to CHANNEL_DSP DMA & Host Port
 		//--------------------------------------------------------------------
@@ -1843,7 +1878,7 @@ always @(posedge clk) begin : main_seq
 			d_dev2m <= csr_or[2];
 			if (csr_or != 8'd0) begin
 				if (csr_or[4]) begin
-					d_csr    <= d_csr & ~8'b00001011;
+					d_csr    <= d_csr & ~8'b00011011;
 					dma_hreg <= 3'd0;
 				end
 				if (csr_or[5]) dma_hreg <= 3'd0;
@@ -2054,8 +2089,9 @@ always @(posedge clk) begin : main_seq
 							4'd2: pend_stk_err <= 1'b0;
 							4'd3: pend_trace   <= 1'b0;
 							4'd4: pend_swi     <= 1'b0;
-							4'd6: pend_irqb    <= 1'b0;
-							4'd7: host_cvr[7]  <= 1'b0;
+							4'd6: pend_irqb     <= 1'b0;
+							4'd7: host_cvr[7]   <= 1'b0;
+							4'd8: pend_sci_tmr  <= 1'b0;
 							default: ;
 						endcase
 					end
@@ -2172,7 +2208,17 @@ always @(posedge clk) begin : main_seq
 							6'h2D: ssi_crb_hi <= exec_wdata[15:11];
 							6'h2E: ssi_sr[6]  <= 1'b0; // dummy write TSR clears TDE
 							6'h2F: begin ssi_tx <= exec_wdata[23:8]; ssi_sr[6] <= 1'b0; end
-							6'h30: sci_scr12  <= exec_wdata[12];
+							6'h30: begin
+								sci_scr12 <= exec_wdata[12];
+								sci_tmie  <= exec_wdata[13];
+								if (!exec_wdata[13]) pend_sci_tmr <= 1'b0;
+							end
+							6'h32: begin
+								sci_cd  <= exec_wdata[11:0];
+								sci_scp <= exec_wdata[13];
+								sci_ext <= exec_wdata[15] & exec_wdata[14];
+								sci_cnt <= 21'd0;
+							end
 							6'h3F: begin
 								ipr_b   <= exec_wdata[4:3];
 								ipr_hi  <= exec_wdata[11:10];
@@ -2215,13 +2261,16 @@ always @(posedge clk) begin : main_seq
 
 					alu_out = exec_alu(alu_spec, ir[7:0], acc_a_in, acc_b_in,
 					                   xy_reg_q, reg_x0, reg_y0, prod56, next_sr);
-					if (is_par_alu || (alu_spec != 2'd0)) begin
+					if (!ir_par_alu_ill && (is_par_alu || (alu_spec != 2'd0))) begin
 						next_sr    = alu_out[15:0];
 						alu_acc_en = alu_out[73];
 					end
 					sr <= next_sr;
 
-					if (is_par_alu) begin
+					if (ir_par_alu_ill) begin
+						pend_illegal <= 1'b1;
+					end
+					else if (is_par_alu) begin
 						if (ir[23]) begin
 							// PM_8
 							if (ir[15]) begin
@@ -2281,7 +2330,7 @@ always @(posedge clk) begin : main_seq
 								rw_dst = {1'b0, ir[20:16]};
 							end
 						end
-						else if (ir[23:20] == 4'h4 && !ir[19] && !ir[18]) begin
+						else if (ir[23:20] == 4'h4 && !ir[18]) begin
 							// PM_4x: L: -> D
 							if (ir[15]) begin
 								l_sel = {ir[19], ir[17:16]};
@@ -2344,7 +2393,8 @@ always @(posedge clk) begin : main_seq
 											ssi_cra_wl <= 2'd0;
 											ssi_crb_hi <= 5'd0;
 											ssi_sr   <= 8'h40;
-											sci_scr12 <= 1'b0;
+											sci_scr12 <= 1'b0; sci_tmie <= 1'b0; pend_sci_tmr <= 1'b0;
+											sci_cd <= 12'd0; sci_scp <= 1'b0; sci_ext <= 1'b0; sci_cnt <= 21'd0;
 										end
 										24'h000086: halted_wait <= 1'b1; // WAIT
 										24'h000087: halted_stop <= 1'b1; // STOP
@@ -2650,7 +2700,7 @@ always @(posedge clk) begin : main_seq
 					end
 
 					// Fast interrupt completion or DO hardware loop end check
-					if (int_in_vec && !is_call_vec && !is_jmp_vec && (next_pc == int_vec_end)) begin
+					if (int_in_vec && !is_call_vec && !is_jmp_vec && (next_pc >= int_vec_end)) begin
 						pc          <= int_save_pc;
 						int_in_vec  <= 1'b0;
 						int_holdoff <= 1'b1;
