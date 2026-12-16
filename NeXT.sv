@@ -30,7 +30,6 @@ module emu
 ///////// Default values for ports not used in this core /////////
 
 assign USER_OUT = '1;
-assign {UART_RTS, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 
@@ -63,13 +62,14 @@ assign VIDEO_ARY = (!ar) ? 12'd26 : 12'd0;
 
 `include "build_id.v"
 localparam CONF_STR = {
-	"NeXT;UART9600:19200:38400:57600,MIDI;",
+	"NeXT;UART9600:19200:38400:57600:115200,MIDI;",
 	// SC slots: main remembers the mounted image in config/NeXT.s<n> and
 	// re-mounts it at core start, so the ROM auto-boots from the disk.
 	// The removable media (CD-ROM, floppy, MO) stay plain S slots.
 	"F1,BINROM,Boot ROM;",
 	"SC0,VHDIMG,SCSI Disk 0;",
 	"SC1,VHDIMG,SCSI Disk 1;",
+	"SC2,VHDIMG,SCSI Disk 2;",
 	"S3,ISOCUEBINCHD,CD-ROM;",
 	"S4,IMGIMAFLPVFDFD ,Floppy;",
 	"S5,IMGMO OD ,Magneto-optical;",
@@ -128,7 +128,7 @@ wire [31:0] osd_lba;
 wire        osd_rd, osd_wr;
 wire  [7:0] osd_buff_din;
 wire        osd_ack       = sd_ack_v[5];
-wire  [5:0] img_mounted   = {2'b00, img_mounted_v[3], 1'b0, img_mounted_v[1:0]};
+wire  [5:0] img_mounted   = {2'b00, img_mounted_v[3:0]};
 wire  [1:0] fimg_mounted  = {1'b0, img_mounted_v[4]};
 wire  [2:0] sd_unit;
 wire        fsd_unit;
@@ -334,12 +334,21 @@ wire dbg_exception_valid;
 wire [511:0] dbg_exception;
 
 // Route MiSTer UART (Console / PPP / midilink MIDI) to Z8530 Port A (ttya /
-// MIDI unit 0) or Port B (ttyb / MIDI unit 1).  Idle serial RX line is mark.
+// MIDI unit 0) or Port B (ttyb / MIDI unit 1).  Idle serial RX line is mark,
+// and unselected channel CTS/DCD are held asserted (active-low 0).
 wire scc_txd_a, scc_rxd_a, scc_txd_b, scc_rxd_b;
-wire uart_on_b  = status[62];
-assign UART_TXD  = uart_on_b ? scc_txd_b : scc_txd_a;
-assign scc_rxd_a = uart_on_b ? 1'b1      : UART_RXD;
-assign scc_rxd_b = uart_on_b ? UART_RXD  : 1'b1;
+wire scc_cts_a_n, scc_dcd_a_n, scc_rts_a_n, scc_dtr_a_n;
+wire scc_cts_b_n, scc_dcd_b_n, scc_rts_b_n, scc_dtr_b_n;
+wire uart_on_b     = status[62];
+assign UART_TXD    = uart_on_b ? scc_txd_b   : scc_txd_a;
+assign UART_RTS    = uart_on_b ? scc_rts_b_n : scc_rts_a_n;
+assign UART_DTR    = uart_on_b ? scc_dtr_b_n : scc_dtr_a_n;
+assign scc_rxd_a   = uart_on_b ? 1'b1        : UART_RXD;
+assign scc_rxd_b   = uart_on_b ? UART_RXD    : 1'b1;
+assign scc_cts_a_n = uart_on_b ? 1'b0        : UART_CTS;
+assign scc_dcd_a_n = uart_on_b ? 1'b0        : UART_DSR;
+assign scc_cts_b_n = uart_on_b ? UART_CTS    : 1'b0;
+assign scc_dcd_b_n = uart_on_b ? UART_DSR    : 1'b0;
 
 // CLK_HZ sets the machine's microsecond tick: with the 28 MHz system
 // clock this is a virtual microsecond (the machine runs at 112 percent
@@ -460,8 +469,16 @@ next_system #(
 
 	.scc_txd_a(scc_txd_a),
 	.scc_rxd_a(scc_rxd_a),
+	.scc_cts_a_n(scc_cts_a_n),
+	.scc_dcd_a_n(scc_dcd_a_n),
+	.scc_rts_a_n(scc_rts_a_n),
+	.scc_dtr_a_n(scc_dtr_a_n),
 	.scc_txd_b(scc_txd_b),
 	.scc_rxd_b(scc_rxd_b),
+	.scc_cts_b_n(scc_cts_b_n),
+	.scc_dcd_b_n(scc_dcd_b_n),
+	.scc_rts_b_n(scc_rts_b_n),
+	.scc_dtr_b_n(scc_dtr_b_n),
 
 	.dbg_pc(),
 	.dbg_halted(),

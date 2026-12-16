@@ -204,19 +204,16 @@ assign int_scsi = dma_control[5] & status[7];   // ESPCTRL_ENABLE_INT & STAT_INT
 // above SCSI_UNITS times out exactly like an unmounted one, so 4 and 5 are
 // not modelled (150 ALMs and 190 registers of per-target state).
 localparam SCSI_UNITS = 4;       // targets 0..3; the host is 7
-// Two hard disks and the CD-ROM: targets 0, 1 and 3 are populated, target
-// 2 is not (it times out like an unmounted one).  The per-unit state is
-// stored for the three populated targets only (uidx: 0, 1, 3 -> 0, 1, 2),
-// which keeps the OSD slot = target numbering the ROM, NeXTSTEP and Main
-// (NEXT_CDROM_SLOT 3) all rely on while the fourth unit's state goes.
-localparam N_UNITS = 3;
+// Three hard disks (targets 0..2, OSD slots SC0..SC2) and the CD-ROM
+// (target 3, OSD slot S3).
+localparam N_UNITS = 4;
 function automatic [1:0] uidx;
 	input [2:0] t;
-	uidx = (t == 3'd3) ? 2'd2 : t[1:0];
+	uidx = t[1:0];
 endfunction
 function automatic has_unit;
 	input [2:0] t;
-	has_unit = (t < 3'd4) && (t != 3'd2);
+	has_unit = (t < 3'd4);
 endfunction
 integer mk;                      // mount scan index
 integer sk;                      // reset scan index

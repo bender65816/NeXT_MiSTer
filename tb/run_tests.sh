@@ -176,6 +176,7 @@ run tb_recording "$WORK/vl_tb_next_recording/tb_next_recording"
 run tb_recording_abort "$WORK/vl_tb_next_recording/tb_next_recording" +abortonly
 run tb_mwf       "$WORK/vl_tb_next_recording/tb_next_recording" +mwf
 run tb_dsp_sys   "$WORK/vl_tb_next_recording/tb_next_recording" +dsp
+run tb_nbic_berr "$WORK/vl_tb_next_recording/tb_next_recording" +nbic_berr
 
 if [ "${1:-}" = "post" ]; then
 	echo "--- full power-on system test (about 30 minutes, host-dependent) ---"

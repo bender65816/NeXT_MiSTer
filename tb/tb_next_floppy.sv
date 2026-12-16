@@ -859,6 +859,58 @@ initial begin
 	repeat (1000100) @(posedge clk);
 	check(!int_floppy, "read id result leaves no stale reset poll");
 
+	// Idle SENSE INTERRUPT STATUS (no seek/reset-poll interrupt pending) returns 1-byte 0x80
+	wr8(4'h5, 8'h08);
+	rd8(4'h5, v);
+	rd8(4'h4, msr);
+	check(v == 8'h80 && !msr[6], "idle SENSE INTERRUPT STATUS returns 1-byte 0x80 (IC_INV_CMD)");
+
+	// Multi-byte unimplemented command (SCAN EQUAL 0x11, 8 params) raises interrupt and 0x80
+	wr8(4'h5, 8'h11);
+	for (i = 0; i < 8; i = i + 1) wr8(4'h5, 8'h00);
+	repeat (4) @(posedge clk);
+	check(int_floppy, "multi-byte unimplemented command raises interrupt");
+	rd8(4'h5, v);
+	check(v == 8'h80 && !int_floppy, "multi-byte unimplemented command returns 0x80 and clears IRQ");
+
+	// Multi-Track (MT=1, 0xC6) READ wraps from Head 0 Sector 18 (EOT=18) to Head 1 Sector 1..18,
+	// and FORMAT TRACK fills sectors with custom filler byte D (0xF6)
+	img_size = BLOCKS*512;
+	img_readonly = 0;
+	img_mounted = 2'b01; @(posedge clk); img_mounted = 2'b00;
+	repeat (20) @(posedge clk);
+	wr8(4'h2, 8'h1C);
+	wr8(4'h7, 8'h00);
+	wr8(4'h5, 8'h13); wr8(4'h5, 8'h00); wr8(4'h5, 8'h58); wr8(4'h5, 8'h00); // EIS=1, poll off
+
+	// FORMAT cylinder 2 head 0 sector 1 with filler 0xF6 (SC=1)
+	wr8(4'h5, 8'h0F); wr8(4'h5, 8'h00); wr8(4'h5, 8'd2);
+	repeat (400) @(posedge clk);
+	wr8(4'h5, 8'h08); rd8(4'h5, v); rd8(4'h5, v);
+	bad = sd_writes;
+	wr8(4'h5, 8'h4D); wr8(4'h5, 8'h00); wr8(4'h5, 8'h02);
+	wr8(4'h5, 8'h01); wr8(4'h5, 8'h1B); wr8(4'h5, 8'hF6);
+	host[0] = 8'd2; host[1] = 0; host[2] = 1; host[3] = 2;
+	run_channel;
+	repeat (2000) @(posedge clk);
+	for (i = 0; i < 7; i = i + 1) rd8(4'h5, v);
+	check(sd_writes == bad + 1 && disk[(2*36)*512] == 8'hF6 && disk[(2*36)*512 + 511] == 8'hF6,
+	      "FORMAT TRACK fills formatted sector with parameter D filler byte (0xF6)");
+
+	// MT=1 READ (0xC6) starting at C=0, H=0, R=18, EOT=18 -> reads H=0 R=18 (1 sector) + H=1 R=1..18 (18 sectors = 19 total!)
+	bad = sd_reads;
+	wr8(4'h5, 8'hC6);
+	wr8(4'h5, 8'h00); wr8(4'h5, 8'h00); wr8(4'h5, 8'h00);
+	wr8(4'h5, 8'd18); wr8(4'h5, 8'h02); wr8(4'h5, 8'd18);
+	wr8(4'h5, 8'h1B); wr8(4'h5, 8'hFF);
+	for (i = 0; i < 19; i = i + 1) run_channel;
+	repeat (200) @(posedge clk);
+	check(int_floppy && (sd_reads == bad + 19) && (last_lba == 32'd35),
+	      "Multi-Track (MT=1) READ wraps Head 0 EOT -> Head 1 Sector 1..18 (LBA 17..35)");
+	rd8(4'h5, v); // ST0 has head bit 2 set (0x44)
+	check(v == 8'h44, "Multi-Track completion ST0 reports Head 1 (0x44)");
+	for (i = 0; i < 6; i = i + 1) rd8(4'h5, v);
+
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);
 	$finish;
