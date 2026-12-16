@@ -69,6 +69,7 @@ module next_enet_dma #(parameter CLK_HZ = 100000000)
 	input       [7:0] brx_data,
 	output            brx_ready,     // engine can accept the stream
 	output     [47:0] enet_mac,      // station address (NodeID registers)
+	output      [1:0] enet_rx_mode,  // MB8795 rx_mode[1:0] filter mode
 
 	// interrupt levels
 	output        int_en_tx,     // MB8795 transmitter
@@ -94,7 +95,8 @@ reg [7:0] tx_mode, rx_mode;
 reg       en_stopped;
 reg [7:0] mac0, mac1, mac2, mac3, mac4, mac5;
 
-assign enet_mac = {mac0, mac1, mac2, mac3, mac4, mac5};
+assign enet_mac     = {mac0, mac1, mac2, mac3, mac4, mac5};
+assign enet_rx_mode = rx_mode[1:0];
 
 assign int_en_tx = |(tx_status & tx_mask & 8'h2F);
 assign int_en_rx = |(rx_status & rx_mask & 8'h8F);
@@ -108,9 +110,7 @@ localparam CSR_ENABLE = 0, CSR_SUPDATE = 1, CSR_COMPLETE = 3, CSR_BUSEXC = 4;
 reg  [7:0] tx_csr, rx_csr;
 reg [31:0] tx_next, tx_limit, tx_start, tx_stop;
 reg [31:0] rx_next, rx_limit, rx_start, rx_stop;
-// Non-turbo MB8795 DMA only reads back EN_RX saved limit (0x4144) for received
-// packet length; all other saved-pointer slots fall through to next_dma_stub BRAM.
-reg [31:0] rx_slimit;
+reg [31:0] tx_snext, rx_snext, rx_slimit;
 
 assign int_en_tx_dma = tx_csr[CSR_COMPLETE];
 assign int_en_rx_dma = rx_csr[CSR_COMPLETE];
@@ -125,7 +125,9 @@ wire [31:0] tx_limit_addr = tx_limit & 32'h3FFFFFFF;
 wire is_mb     = (addr[14:4] == 11'h600);      // 0x6000-0x600F
 wire is_txcsr  = (addr[14:2] == 13'h044);      // 0x0110-0x0113
 wire is_rxcsr  = (addr[14:2] == 13'h054);      // 0x0150-0x0153
+wire is_txsnxt = (addr[14:2] == 13'h1040);     // 0x4100-0x4103
 wire is_txptr  = (addr[14:4] == 11'h411);      // 0x4110-0x411F
+wire is_rxsnxt = (addr[14:2] == 13'h1050);     // 0x4140-0x4143
 wire is_rxslim = (addr[14:2] == 13'h1051);     // 0x4144-0x4147
 wire is_rxptr  = (addr[14:4] == 11'h415);      // 0x4150-0x415F
 wire is_txini  = (addr[14:2] == 13'h10C4);     // 0x4310-0x4313
@@ -160,7 +162,9 @@ wire [31:0] rx_ptr_q =
 
 wire [31:0] long_q = is_txcsr  ? {tx_csr, 24'h000000} :
                      is_rxcsr  ? {rx_csr, 24'h000000} :
+                     is_txsnxt ? tx_snext :
                      is_txptr  ? tx_ptr_q :
+                     is_rxsnxt ? rx_snext :
                      is_rxslim ? rx_slimit :
                      is_rxptr  ? rx_ptr_q :
                      is_txini  ? tx_next :
@@ -175,12 +179,17 @@ assign rdata = is_mb ? {mb_rd_even, mb_rd_odd} :
 
 reg  [7:0] pkt [0:2047];
 reg  [7:0] pkt_q;
-assign btx_q = pkt_q;
-assign m_din = {4{pkt_q}};
+reg        pkt_pad_zero;
+reg [10:0] pkt_valid_len;
+wire [7:0] pkt_out = pkt_pad_zero ? 8'h00 : pkt_q;
+assign btx_q = pkt_out;
+assign m_din = {4{pkt_out}};
 
 reg [11:0] tx_len;               // bytes gathered from memory
 reg [11:0] rx_len;               // bytes pending delivery to memory
 reg [11:0] rx_pos;
+reg        rx_from_loop;
+reg        rx_chained;
 
 // destination address filter evaluated on the fly during byte 0..5 capture
 // so the buffer array keeps a single read port without 48 FFs of dst bytes
@@ -263,8 +272,14 @@ task automatic mb_write_even;
 				if (v[7]) begin
 					en_stopped <= 1;
 					tx_status <= TXSTAT_READY;
+					rx_status <= 0;
 					tx_len <= 0;
 					rx_len <= 0;
+					rx_pos <= 0;
+					btx_req <= 0;
+					btx_ack <= 0;
+					m_req <= 0;
+					est <= E_IDLE;
 				end
 				else en_stopped <= 0;
 			end
@@ -297,7 +312,7 @@ endtask
 task automatic csr_cmd_tx;
 	input [7:0] cmd;
 	begin
-		if (cmd[4]) tx_csr <= tx_csr & ~8'b00001011;         // RESET
+		if (cmd[4]) tx_csr <= tx_csr & ~8'b00011011;         // RESET (clears BUSEXC too)
 		if (cmd[1]) tx_csr[CSR_SUPDATE] <= 1;                // SETSUPDATE
 		if (cmd[0]) tx_csr[CSR_ENABLE] <= 1;                 // SETENABLE
 		if (cmd[3]) tx_csr[CSR_COMPLETE] <= 0;               // CLRCOMPLETE
@@ -307,7 +322,7 @@ endtask
 task automatic csr_cmd_rx;
 	input [7:0] cmd;
 	begin
-		if (cmd[4]) rx_csr <= rx_csr & ~8'b00001011;
+		if (cmd[4]) rx_csr <= rx_csr & ~8'b00011011;
 		if (cmd[1]) rx_csr[CSR_SUPDATE] <= 1;
 		if (cmd[0]) rx_csr[CSR_ENABLE] <= 1;
 		if (cmd[3]) rx_csr[CSR_COMPLETE] <= 0;
@@ -382,6 +397,7 @@ wire [10:0] pkt_raddr = (est == E_BTX) ? btx_addr : rx_pos[10:0];
 always @(posedge clk) begin
 	if (pkt_we) pkt[pkt_waddr] <= pkt_wdata;
 	pkt_q <= pkt[pkt_raddr];
+	pkt_pad_zero <= (pkt_raddr >= pkt_valid_len);
 end
 
 always @(posedge clk) begin
@@ -395,8 +411,10 @@ always @(posedge clk) begin
 		tx_csr <= 0; rx_csr <= 0;
 		tx_next <= 0; tx_limit <= 0; tx_start <= 0; tx_stop <= 0;
 		rx_next <= 0; rx_limit <= 0; rx_start <= 0; rx_stop <= 0;
-		rx_slimit <= 0;
+		tx_snext <= 0; rx_snext <= 0; rx_slimit <= 0;
+		pkt_pad_zero <= 0; pkt_valid_len <= 0;
 		tx_len <= 0; rx_len <= 0; rx_pos <= 0;
+		rx_from_loop <= 0; rx_chained <= 0;
 		btx_req <= 0; btx_len <= 0; btx_ack <= 0;
 		est <= E_IDLE;
 		m_req <= 0;
@@ -413,8 +431,17 @@ always @(posedge clk) begin
 			if (be[0]) mb_write_odd(addr[3:1], mb_wv_o);
 		end
 
-		if (sel & we & is_txcsr & (csr_or != 0)) csr_cmd_tx(csr_or);
-		if (sel & we & is_rxcsr & (csr_or != 0)) csr_cmd_rx(csr_or);
+		if (sel & we & is_txcsr & !addr[1] & (csr_or != 0)) csr_cmd_tx(csr_or);
+		if (sel & we & is_rxcsr & !addr[1] & (csr_or != 0)) csr_cmd_rx(csr_or);
+
+		if (sel & we & is_txsnxt) begin
+			if (!addr[1]) begin if (be[1]) tx_snext[31:24] <= wdata[15:8]; if (be[0]) tx_snext[23:16] <= wdata[7:0]; end
+			else          begin if (be[1]) tx_snext[15:8]  <= wdata[15:8]; if (be[0]) tx_snext[7:0]  <= wdata[7:0]; end
+		end
+		if (sel & we & is_rxsnxt) begin
+			if (!addr[1]) begin if (be[1]) rx_snext[31:24] <= wdata[15:8]; if (be[0]) rx_snext[23:16] <= wdata[7:0]; end
+			else          begin if (be[1]) rx_snext[15:8]  <= wdata[15:8]; if (be[0]) rx_snext[7:0]  <= wdata[7:0]; end
+		end
 
 		if (sel & we & is_txptr) begin
 			case (addr[3:2])
@@ -467,6 +494,7 @@ always @(posedge clk) begin
 			end
 		end
 
+		if (!(mb_we && be[1] && (addr[3:1] == 3'h3) && mb_wv_e[7]))
 		case (est)
 		E_IDLE: if (brx_start && brx_ready) begin
 			rx_pos <= 0;
@@ -479,9 +507,11 @@ always @(posedge clk) begin
 					// receiver overflow, DMA disabled
 					rx_status <= (rx_status | RXSTAT_OVERFLOW) & ~RXSTAT_PKT_OK;
 					rx_len <= 0;
+					rx_chained <= 0;
 					tx_status <= tx_status & ~TXSTAT_NET_BUSY;
 				end
 				else begin
+					if (rx_pos == 0) rx_snext <= rx_next;
 					rx_status <= rx_status & ~RXSTAT_PKT_OK;
 					est <= E_RX_PRE;
 				end
@@ -489,6 +519,7 @@ always @(posedge clk) begin
 			else if (tx_status[7] && tx_csr[CSR_ENABLE]) begin
 				// transmit: gather bytes from memory (the frame goes to
 				// the loopback path or to the bridge at E_TX_END)
+				if (tx_len == 0) tx_snext <= tx_next;
 				est <= E_TX_RD;
 			end
 		end
@@ -516,42 +547,58 @@ always @(posedge clk) begin
 
 		E_TX_END: begin : tx_end
 			reg [11:0] eff_len;
+			reg        was_supdate;
+			was_supdate = tx_csr[CSR_SUPDATE];
 			dma_done_tx;
 			if (tx_limit[31]) begin
 				// EN_EOP: packet complete.  The channel gathers 15 bytes
 				// past the packet end (the host programs limit + 15, the
-				// ISP discards them; enet_io does size -= 15).  Loop the
-				// packet back with the short-packet pad and a 4 byte
-				// place-holder CRC.
-				eff_len = (tx_len > 12'd15) ? tx_len - 12'd15 : tx_len;
+				// ISP discards them; enet_io does size -= 15).
 				tx_status <= tx_status & ~TXSTAT_TX_RECVD;
-				if (loopback) begin
-					if (pkt_for_me) begin
-						// enet_receive(): the address filter accepts it
-						tx_status <= (tx_status | TXSTAT_NET_BUSY) & ~TXSTAT_TX_RECVD;
-						rx_len <= ((eff_len < 12'd60) ? 12'd60 : eff_len) + 12'd4;
-						rx_pos <= 0;
-					end
-					tx_len <= 0;
-					est <= E_IDLE;
-				end
-				else if (!cable_connected) begin
-					// enet_state()==EN_DISCONNECTED: the packet was read
-					// from memory, but the external wire reports sixteen
-					// collisions and nothing is handed to the bridge.
-					tx_status <= (tx_status | TXSTAT_16COLLS) &
-					             ~(TXSTAT_TX_RECVD | TXSTAT_NET_BUSY);
+				if (tx_len <= 12'd15) begin
+					// Early EOP: discard burst (ethernet.c:562-566)
 					tx_len <= 0;
 					est <= E_IDLE;
 				end
 				else begin
-					// hand the frame to the bridge (the wire side)
-					btx_req <= 1;
-					btx_len <= eff_len[10:0];
-					est <= E_BTX;
+					eff_len = tx_len - 12'd15;
+					pkt_valid_len <= eff_len[10:0];
+					if (loopback) begin
+						if (pkt_for_me) begin
+							// enet_receive(): the address filter accepts it
+							tx_status <= (tx_status | TXSTAT_NET_BUSY) & ~TXSTAT_TX_RECVD;
+							rx_len <= ((eff_len < 12'd60) ? 12'd60 : eff_len) + 12'd4;
+							rx_pos <= 0;
+							rx_from_loop <= 1'b1;
+							rx_chained <= 1'b0;
+						end
+						tx_len <= 0;
+						est <= E_IDLE;
+					end
+					else if (!cable_connected) begin
+						tx_status <= (tx_status | TXSTAT_16COLLS) &
+						             ~(TXSTAT_TX_RECVD | TXSTAT_NET_BUSY);
+						tx_len <= 0;
+						est <= E_IDLE;
+					end
+					else begin
+						// hand the frame to the bridge (zero-padded to >= 60 bytes)
+						btx_req <= 1;
+						btx_len <= (eff_len < 12'd60) ? 11'd60 : eff_len[10:0];
+						est <= E_BTX;
+					end
 				end
 			end
-			else est <= E_IDLE;
+			else if (was_supdate) begin
+				// Chained TX segment: continue gathering next buffer on next tick
+				est <= E_IDLE;
+			end
+			else begin
+				// DMA ended without EN_EOP or SUPDATE: transmitter underflow
+				tx_status <= (tx_status | TXSTAT_UNDERFLOW) & ~TXSTAT_TX_RECVD;
+				tx_len <= 0;
+				est <= E_IDLE;
+			end
 		end
 
 		E_BTX: begin
@@ -582,8 +629,16 @@ always @(posedge clk) begin
 				rx_pos <= rx_pos + 1'd1;
 			if (rx_pos[10:0] >= brx_len) begin
 				if (pkt_for_me && !loopback && wire_connected) begin
-					tx_status <= tx_status | TXSTAT_NET_BUSY;
-					rx_len <= ((rx_pos < 12'd60) ? 12'd60 : rx_pos) + 12'd4;
+					if ((rx_pos < 12'd60) && !rx_mode[3]) begin
+						rx_status <= (rx_status | RXSTAT_SHORT_PKT) & ~RXSTAT_PKT_OK;
+					end
+					else begin
+						tx_status <= tx_status | TXSTAT_NET_BUSY;
+						pkt_valid_len <= rx_pos[10:0];
+						rx_len <= rx_pos + 12'd4;
+						rx_from_loop <= 1'b0;
+						rx_chained <= 1'b0;
+					end
 				end
 				rx_pos <= 0;
 				est <= E_IDLE;
@@ -598,6 +653,7 @@ always @(posedge clk) begin
 			if (rx_pos >= rx_len) est <= E_RX_END;
 			else if (rx_next >= rx_limit) begin
 				// buffer full before packet done: chain to the next tick
+				rx_chained <= 1'b1;
 				dma_done_rx;
 				est <= E_IDLE;
 			end
@@ -627,10 +683,13 @@ always @(posedge clk) begin
 			// final address the ISR reads back (dma_enet_write_memory)
 			rx_slimit <= rx_next | 32'h40000000;
 			dma_done_rx;
+			if (rx_chained && !rx_csr[CSR_SUPDATE])
+				rx_next <= rx_next | 32'h40000000;
 			rx_status <= rx_status | RXSTAT_PKT_OK;
-			tx_status <= (tx_status | TXSTAT_TX_RECVD) & ~TXSTAT_NET_BUSY;
+			tx_status <= (rx_from_loop ? (tx_status | TXSTAT_TX_RECVD) : tx_status) & ~TXSTAT_NET_BUSY;
 			rx_len <= 0;
 			rx_pos <= 0;
+			rx_chained <= 0;
 			est <= E_IDLE;
 		end
 

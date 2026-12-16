@@ -49,8 +49,9 @@ module next_enet_bridge #(parameter CLK_HZ = 100000000)
 	output reg  [7:0] brx_data,
 	input             brx_ready,
 
-	// station address to publish (from the MB8795 NodeID registers)
+	// station address and RX mode to publish (from the MB8795 registers)
 	input      [47:0] guest_mac,
+	input       [1:0] guest_rx_mode,
 
 	// DDRAM access (through the arbiter in the emu top)
 	output reg        m_req,
@@ -109,6 +110,7 @@ reg  [2:0] lane;
 reg [63:0] pack;
 reg [10:0] cur_len;
 reg [47:0] mac_last;
+reg  [1:0] rxm_last;
 reg        mac_dirty;
 reg        op_we;
 reg [63:0] op_rdata;
@@ -151,6 +153,7 @@ always @(posedge clk) begin
 		rx_rptr <= 0;
 		pollcnt <= 0;
 		mac_last <= 0;
+		rxm_last <= 0;
 		mac_dirty <= 0;
 		btx_addr <= 0;
 		op_we <= 0;
@@ -160,7 +163,7 @@ always @(posedge clk) begin
 	end
 	else begin
 		pollcnt <= poll_tick ? 1'd0 : pollcnt + 1'd1;
-		if (guest_mac != mac_last) mac_dirty <= 1;
+		if ((guest_mac != mac_last) || (guest_rx_mode != rxm_last)) mac_dirty <= 1;
 		if (!btx_req) drop_seen <= 0;
 		if (!enable && st != S_OFF) disable_pending <= 1;
 
@@ -199,12 +202,13 @@ always @(posedge clk) begin
 		S_INIT_RXRPTR: ddr_op(1, A_RXRPTR, 64'd0, S_INIT_MAC);
 		S_INIT_MAC: begin
 			mac_last <= guest_mac;
+			rxm_last <= guest_rx_mode;
 			mac_dirty <= 0;
 			if (enable && !disable_pending)
-				ddr_op(1, A_MAC, {1'b1, 15'd0, guest_mac}, S_INIT_MAGIC);
+				ddr_op(1, A_MAC, {1'b1, 5'd0, guest_rx_mode, 8'd0, guest_mac}, S_INIT_MAGIC);
 			else begin
 				disable_pending <= 0;
-				ddr_op(1, A_MAC, {1'b1, 15'd0, guest_mac}, S_OFF);
+				ddr_op(1, A_MAC, {1'b1, 5'd0, guest_rx_mode, 8'd0, guest_mac}, S_OFF);
 			end
 		end
 		S_INIT_MAGIC: ddr_op(1, A_MAGIC, MAGIC, S_IDLE);
@@ -306,8 +310,9 @@ always @(posedge clk) begin
 
 		S_MAC: begin
 			mac_last <= guest_mac;
+			rxm_last <= guest_rx_mode;
 			mac_dirty <= 0;
-			ddr_op(1, A_MAC, {1'b1, 15'd0, guest_mac}, S_IDLE);
+			ddr_op(1, A_MAC, {1'b1, 5'd0, guest_rx_mode, 8'd0, guest_mac}, S_IDLE);
 		end
 
 		S_WAIT: if (m_ack) begin

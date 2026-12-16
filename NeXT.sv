@@ -324,6 +324,7 @@ wire        brx_start, brx_valid, brx_ready;
 wire [10:0] brx_len;
 wire  [7:0] brx_data;
 wire [47:0] enet_mac;
+wire  [1:0] enet_rx_mode;
 
 `ifdef NEXT_EXCEPTION_DIAG
 localparam DEBUG_EXCEPTIONS = 2;
@@ -457,6 +458,7 @@ next_system #(
 	.brx_data(brx_data),
 	.brx_ready(brx_ready),
 	.enet_mac(enet_mac),
+	.enet_rx_mode(enet_rx_mode),
 
 	.scc_txd_a(scc_txd_a),
 	.scc_rxd_a(scc_rxd_a),
@@ -600,7 +602,7 @@ next_ddram_arb ddram_arb
 	.DDRAM_WE(DDRAM_WE)
 );
 
-next_enet_bridge #(.CLK_HZ(32000000)) enet_bridge
+next_enet_bridge #(.CLK_HZ(28000000)) enet_bridge
 (
 	.clk(clk_sys),
 	.reset(reset),
@@ -621,6 +623,7 @@ next_enet_bridge #(.CLK_HZ(32000000)) enet_bridge
 	.brx_ready(brx_ready),
 
 	.guest_mac(enet_mac),
+	.guest_rx_mode(enet_rx_mode),
 
 	.m_req(eb_req),
 	.m_we(eb_we),

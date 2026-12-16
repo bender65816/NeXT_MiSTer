@@ -49,6 +49,7 @@ wire        brx_start, brx_valid, brx_ready;
 wire [10:0] brx_len;
 wire  [7:0] brx_data;
 wire [47:0] enet_mac;
+wire  [1:0] enet_rx_mode;
 
 // bridge DDR3 port
 wire        eb_req, eb_we, eb_ack;
@@ -67,7 +68,7 @@ next_enet_dma #(.CLK_HZ(1000000)) enet
 	.btx_req(btx_req), .btx_len(btx_len), .btx_addr(btx_addr),
 	.btx_rd(btx_rd), .btx_q(btx_q), .btx_ack(btx_ack), .btx_done(btx_done),
 	.brx_start(brx_start), .brx_len(brx_len), .brx_valid(brx_valid),
-	.brx_data(brx_data), .brx_ready(brx_ready), .enet_mac(enet_mac),
+	.brx_data(brx_data), .brx_ready(brx_ready), .enet_mac(enet_mac), .enet_rx_mode(enet_rx_mode),
 	.int_en_tx(), .int_en_rx(), .int_en_tx_dma(), .int_en_rx_dma()
 );
 
@@ -79,6 +80,7 @@ next_enet_bridge #(.CLK_HZ(1000000)) bridge
 	.brx_start(brx_start), .brx_len(brx_len), .brx_valid(brx_valid),
 	.brx_data(brx_data), .brx_ready(brx_ready),
 	.guest_mac(enet_mac),
+	.guest_rx_mode(enet_rx_mode),
 	.m_req(eb_req), .m_we(eb_we), .m_addr(eb_addr),
 	.m_wdata(eb_wdata), .m_rdata(eb_rdata), .m_ack(eb_ack)
 );
@@ -267,7 +269,8 @@ initial begin
 
 	repeat (40) @(posedge clk);
 	w64 = ddr[MB_MAC/8];
-	check(w64[63] && w64[47:0] == 48'h00000f010203, "guest MAC published");
+	check(w64[63] && w64[57:56] == 2'd2 && w64[47:0] == 48'h00000f010203,
+	      "guest MAC and rx_mode[1:0]=2 published");
 
 	// transmit through the EN_TX channel (ROM programming style)
 	wr32(15'h0110, 32'h00380000);
@@ -308,6 +311,8 @@ initial begin
 	check(ddr[MB_RXRPTR/8] == 64'd1, "RX_RPTR advanced");
 	rd8(15'h6002, v);
 	check(v[7], "RXSTAT_PKT_OK after bridge delivery");
+	rd8(15'h6000, v);
+	check(!v[5], "incoming wire RX does NOT spuriously set TXSTAT_TX_RECVD");
 	ok = 1;
 	for (i = 6; i < PKT_LEN; i = i + 1)
 		if (ram_byte(RX_BASE + i) != (i[7:0] ^ 8'h77)) ok = 0;
