@@ -55,6 +55,7 @@ wire int_scsi, int_scsi_dma;
 reg         img_mounted = 0;
 reg  [63:0] img_size = 0;
 reg         img_mounted2 = 0;
+reg         img_mounted3 = 0;      // target 2, 3rd fixed disk SC2
 reg         img_mounted_cd = 0;   // target 3, the CD-ROM
 wire [31:0] sd_lba;
 wire        sd_rd, sd_wr;
@@ -98,7 +99,7 @@ next_scsi #(.CLK_HZ(1000000), .CD_UNITS(6'b001000)) dut   // target 3 is a CD-RO
 	.m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_be(m_be),
 	.m_din(m_din), .m_dout(m_dout), .m_ack(m_ack), .m_err(m_err),
 	.int_scsi(int_scsi), .int_scsi_dma(int_scsi_dma),
-	.img_mounted({2'b00, img_mounted_cd, 1'b0, img_mounted2, img_mounted}), .img_readonly(1'b0), .img_size(img_size),
+	.img_mounted({2'b00, img_mounted_cd, img_mounted3, img_mounted2, img_mounted}), .img_readonly(1'b0), .img_size(img_size),
 	.sd_unit(),
 	.sd_lba(sd_lba), .sd_rd(sd_rd), .sd_wr(sd_wr), .sd_ack_in(sd_ack), .sd_hold(1'b0),
 	.sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout),
@@ -178,6 +179,7 @@ localparam DISK_BLOCKS = 32;
 
 reg [7:0] disk  [0:DISK_BLOCKS*512-1];
 reg [7:0] disk2 [0:DISK_BLOCKS*512-1];   // SCSI target 1
+reg [7:0] disk3 [0:DISK_BLOCKS*512-1];   // SCSI target 2 (SC2)
 localparam CD_SECTORS = 4;               // 4 x 2048-byte CD sectors = 16 host blocks
 reg [7:0] cd [0:CD_SECTORS*2048-1];      // SCSI target 2, the CD-ROM
 
@@ -197,6 +199,7 @@ initial begin
 	for (sdi = 0; sdi < DISK_BLOCKS*512; sdi = sdi + 1) begin
 		disk[sdi]  = pat(sdi / 512, sdi % 512);
 		disk2[sdi] = ~pat(sdi / 512, sdi % 512);   // the other disk
+		disk3[sdi] = pat(sdi / 512, sdi % 512) ^ 8'h5C; // 3rd disk (target 2)
 	end
 end
 
@@ -206,6 +209,7 @@ reg     sd_win = 0;     // the transaction is a window (served by the HPS model)
 always @(negedge clk) begin   // the pulses are driven with blocking assignments around the posedge
 	if (img_mounted)    hr = host_mount_disk(0, img_size);
 	if (img_mounted2)   hr = host_mount_disk(1, img_size);
+	if (img_mounted3)   hr = host_mount_disk(2, img_size);
 	if (img_mounted_cd) hr = host_mount_disk(3, img_size);
 end
 
@@ -226,6 +230,8 @@ always @(posedge clk) begin
 			sd_buff_dout <= sd_win ? host_byte(sd_buff_addr)
 			              : (dut.sd_unit == 3'd3)
 			              ? cd   [{sd_lba[3:0], 9'd0} + {23'd0, sd_buff_addr}]
+			              : (dut.sd_unit == 3'd2)
+			              ? disk3[{sd_lba[4:0], 9'd0} + {23'd0, sd_buff_addr}]
 			              : (dut.sd_unit == 3'd1)
 			              ? disk2[{sd_lba[4:0], 9'd0} + {23'd0, sd_buff_addr}]
 			              : disk [{sd_lba[4:0], 9'd0} + {23'd0, sd_buff_addr}];
@@ -243,6 +249,8 @@ always @(posedge clk) begin
 		// read a byte every other cycle (registered buffer read)
 		if (rd_phase) begin
 			if (sd_win) host_put(sd_buff_addr, sd_buff_din);
+			else if (dut.sd_unit == 3'd2)
+				disk3[{sd_lba[4:0], 9'd0} + {23'd0, sd_buff_addr}] <= sd_buff_din;
 			else if (dut.sd_unit == 3'd1)
 				disk2[{sd_lba[4:0], 9'd0} + {23'd0, sd_buff_addr}] <= sd_buff_din;
 			else
@@ -2863,6 +2871,59 @@ initial begin
 	check(dut.d_csr[4] && dut.d_csr[3], "misaligned SCSI DMA sets BUSEXC|COMPLETE");
 	csr_cmd(8'h10); // DMA_RESET
 	check(!dut.d_csr[4] && !dut.d_csr[3], "SCSI DMA_RESET clears BUSEXC and COMPLETE");
+
+	//------------------------------------------------------------
+	// 8. 3rd SCSI Disk SC2 (Target 2): selection timeout while unmounted,
+	//    then independent INQUIRY, READ(6), and WRITE(6) once mounted
+	//------------------------------------------------------------
+	select_atn6_target(3'd2, 8'h00, 0, 0, 0, 0, 0);
+	wait_irq; read_intr(intr);
+	check(intr == 8'h20, "unmounted target 2 (SC2) times out with INTR_DC");
+	esp_wr8(6'h03, 8'h01); // FLUSH FIFO after selection timeout
+
+	img_size = DISK_BLOCKS * 512;
+	img_mounted3 = 1; @(posedge clk); img_mounted3 = 0;
+	repeat (4) @(posedge clk);
+
+	select_atn6_target(3'd2, 8'h12, 0, 0, 0, 8'd36, 0);
+	wait_irq; read_intr(intr);
+	for (i = 0; i < 16; i = i + 1) ram[(BUF >> 2) + i] = 32'hDEADBEEF;
+	ti_dma_in(17'd36, BUF, BUF + 32'd64);
+	read_intr(intr);
+	flush_dma_in_words(1);
+	check(ram_byte(BUF) == 8'h00, "mounted target 2 (SC2) INQUIRY reports direct-access disk (0x00)");
+	finish_command(sts);
+
+	select_atn6_target(3'd2, 8'h08, 0, 0, 8'd3, 8'd1, 0); // READ(6) LBA 3, 1 sector
+	wait_irq; read_intr(intr);
+	for (i = 0; i < 128; i = i + 1) ram[(BUF >> 2) + i] = 32'hDEADBEEF;
+	ti_dma_in(17'd512, BUF, BUF + 32'd512);
+	read_intr(intr);
+	ok = 1;
+	for (i = 0; i < 512; i = i + 1)
+		if (ram_byte(BUF + i) !== (pat(3, i) ^ 8'h5C)) ok = 0;
+	check(ok, "mounted target 2 (SC2) READ(6) returns target-2 disk data without aliasing target 0/1");
+	finish_command(sts);
+
+	for (i = 0; i < 512; i = i + 1) begin
+		disk[9*512 + i] = 8'h55;
+		ram_put(BUF + i, i[7:0] ^ 8'hC3);
+	end
+	select_atn6_target(3'd2, 8'h0A, 0, 0, 8'd9, 8'd1, 0); // WRITE(6) LBA 9, 1 sector
+	wait_irq; read_intr(intr);
+	ini_wr32(BUF);
+	ptr_wr32(6'h14, BUF + 32'd512);
+	csr_cmd(8'h11);
+	esp_wr8(6'h00, 8'h00);
+	esp_wr8(6'h01, 8'h02);
+	esp_wr8(6'h03, 8'h90);
+	wait_irq;
+	read_intr(intr);
+	finish_command(sts);
+	ok = 1;
+	for (i = 0; i < 512; i = i + 1)
+		if (disk3[9*512 + i] !== (i[7:0] ^ 8'hC3) || disk[9*512 + i] !== 8'h55) ok = 0;
+	check(ok && sts == 8'h00, "mounted target 2 (SC2) WRITE(6) updates disk3 without touching disk0");
 
 	check(zero_cause == 0,
 	      "the ESP never raised an interrupt whose cause reads back as zero");

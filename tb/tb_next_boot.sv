@@ -164,7 +164,10 @@ next_system #(
 	.btx_q(btx_q), .btx_ack(btx_ack), .btx_done(btx_done),
 	.brx_start(brx_start), .brx_len(brx_len), .brx_valid(brx_valid),
 	.brx_data(brx_data), .brx_ready(brx_ready), .enet_mac(enet_mac), .enet_rx_mode(enet_rx_mode),
-	.scc_txd_a(), .scc_rxd_a(1'b1), .scc_txd_b(), .scc_rxd_b(1'b1),
+	.scc_txd_a(), .scc_rxd_a(1'b1),
+	.scc_cts_a_n(1'b0), .scc_dcd_a_n(1'b0), .scc_rts_a_n(), .scc_dtr_a_n(),
+	.scc_txd_b(), .scc_rxd_b(1'b1),
+	.scc_cts_b_n(1'b0), .scc_dcd_b_n(1'b0), .scc_rts_b_n(), .scc_dtr_b_n(),
 
 	.dbg_pc(dbg_pc),
 	.dbg_halted(dbg_halted),
@@ -1529,6 +1532,25 @@ initial begin
 		repeat (2) @(posedge clk);
 		check(dut.floppy_mounted_v == 2'b00 && !dut.floppy_mounted,
 		      "mount policy: unsupported floppy size is not treated as mounted");
+
+		// Guest CTRL_EJECT must clear next_system's floppy_mounted_v for the
+		// ejected drive while preserving the other drive's mounted state.
+		fimg_bytes = 64'd1474560;
+		@(posedge clk); fimg_mounted <= 2'b11;
+		@(posedge clk); fimg_mounted <= 2'b00;
+		repeat (2) @(posedge clk);
+		force dut.flp_eject_stb = 2'b01;
+		@(posedge clk);
+		release dut.flp_eject_stb;
+		repeat (2) @(posedge clk);
+		check(dut.floppy_mounted_v == 2'b10 && dut.floppy_mounted,
+		      "mount policy: guest CTRL_EJECT clears only the ejected floppy");
+		force dut.flp_eject_stb = 2'b10;
+		@(posedge clk);
+		release dut.flp_eject_stb;
+		repeat (2) @(posedge clk);
+		check(dut.floppy_mounted_v == 2'b00 && !dut.floppy_mounted,
+		      "mount policy: guest CTRL_EJECT on final drive clears Auto floppy state");
 		fimg_bytes = bootfd ? 64'd1474560 : 64'd0;
 	end
 

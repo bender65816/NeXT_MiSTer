@@ -63,7 +63,8 @@ module next_floppy #(parameter CLK_HZ = 50000000)
 	input   [8:0] sd_buff_addr,
 	input   [7:0] sd_buff_dout,
 	output  [7:0] sd_buff_din,
-	input         sd_buff_wr
+	input         sd_buff_wr,
+	output reg [1:0] eject_stb
 );
 
 //----------------------------------------------------------------------------
@@ -294,14 +295,15 @@ assign sd_lba  = lba;
 reg  [7:0] sec_left;         // sectors still to transfer
 reg        is_write;
 reg        format_mode;
+reg  [7:0] fmt_fill;
 reg  [9:0] zero_pos;
 reg [19:0] dly;
 
-// sbuf has one procedural writer.  FORMAT's zero fill is selected ahead of
+// sbuf has one procedural writer.  FORMAT's fill byte is selected ahead of
 // the otherwise shared SD/DMA write port while the engine owns the buffer.
 wire fmt_zero_we = (est == E_FMT_ZERO);
 always @(posedge clk) begin
-	if (fmt_zero_we) sbuf[zero_pos] <= 8'h00;
+	if (fmt_zero_we) sbuf[zero_pos] <= fmt_fill;
 	else if (s_we) sbuf[s_addr] <= s_wd;
 	sbuf_q <= sbuf[s_addr];
 end
@@ -387,6 +389,7 @@ always @(posedge clk) begin : flp_seq
 	do_io_res      = 1'b0;
 	io_res_st0     = IC_ABNORMAL;
 	io_res_st1     = st1;
+	eject_stb      <= 2'b00;
 
 	if (reset) begin
 		dor <= 8'h00;
@@ -411,7 +414,7 @@ always @(posedge clk) begin : flp_seq
 		est <= E_IDLE;
 		sd_rd <= 0; sd_wr <= 0; sd_rd_act <= 0;
 		sec_left <= 0; is_write <= 0;
-		format_mode <= 0; zero_pos <= 0;
+		format_mode <= 0; fmt_fill <= 8'h00; zero_pos <= 0;
 		dma_req_r <= 0; dma_wr_r <= 0;
 		dly <= 0;
 		tickcnt <= 0;
@@ -553,7 +556,12 @@ always @(posedge clk) begin : flp_seq
 		E_WR_ACK: if (!sd_ack) est <= E_NEXT;
 
 		E_NEXT: begin
-			sector_v[io_ds] <= sector_v[io_ds] + 8'd1;
+			if (cmd[7] && !head_v[io_ds] && (sector_v[io_ds] == cmd_data[5]) && (sec_left > 8'd1)) begin
+				head_v[io_ds]   <= 1'b1;
+				sector_v[io_ds] <= 8'd1;
+			end else begin
+				sector_v[io_ds] <= sector_v[io_ds] + 8'd1;
+			end
 			sec_left <= sec_left - 8'd1;
 			est <= E_EXEC;
 		end
@@ -641,6 +649,7 @@ always @(posedge clk) begin : flp_seq
 					spt_v[eject_d] <= 0;
 					blocksize_v[eject_d] <= 0;
 					spinning_v[eject_d] <= 1'b0;
+					eject_stb[eject_d] <= 1'b1;
 				end
 			end
 			default: ;
@@ -675,10 +684,16 @@ always @(posedge clk) begin : flp_seq
 					if (cmd_bytes(v[4:0]) == 0) begin
 						case (v[4:0])
 						5'h08: begin // sense interrupt status
-							int_pend <= 0;
-							res[0] <= st0;
-							res[1] <= pcn_v[io_ds];
-							res_size <= 4'd2;
+							if (int_pend) begin
+								int_pend <= 0;
+								res[0] <= st0;
+								res[1] <= pcn_v[io_ds];
+								res_size <= 4'd2;
+							end else begin
+								st0 <= IC_INV_CMD;
+								res[0] <= IC_INV_CMD;
+								res_size <= 4'd1;
+							end
 							msr <= STAT_RQM | STAT_DIO;
 						end
 						5'h10: begin // version
@@ -788,7 +803,8 @@ always @(posedge clk) begin : flp_seq
 							if ((cmd_data[3] == 0) || (cmd_data[3] > spt_v[d])) e1 = e1 | ST1_EN;
 							if ((cmd[4:0] == 5'h05) && readonly_v[d]) e1 = e1 | ST1_NW;
 							sec_left  <= (cmd_data[5] >= cmd_data[3])
-							             ? (cmd_data[5] - cmd_data[3] + 8'd1)
+							             ? ((cmd_data[5] - cmd_data[3] + 8'd1) +
+							                ((cmd[7] && !cmd_data[0][2]) ? cmd_data[5] : 8'd0))
 							             : 8'd1;
 							is_write  <= (cmd[4:0] == 5'h05);
 							format_mode <= 0;
@@ -841,6 +857,7 @@ always @(posedge clk) begin : flp_seq
 							end
 							else begin
 								sec_left <= cmd_data[2];
+								fmt_fill <= v;
 								is_write <= 1;
 								format_mode <= 1;
 								msr <= STAT_CMDBSY;
@@ -851,7 +868,9 @@ always @(posedge clk) begin : flp_seq
 							st0 <= IC_INV_CMD;
 							res[0] <= IC_INV_CMD;
 							res_size <= 4'd1;
+							int_pend <= 1;
 							msr <= STAT_RQM | STAT_DIO;
+							do_cancel_poll = 1'b1;
 						end
 						endcase
 					end

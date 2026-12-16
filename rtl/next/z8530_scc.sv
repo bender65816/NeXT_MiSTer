@@ -223,29 +223,31 @@ always @(posedge clk or negedge reset_n) begin
         synca_sync  <= 3'b111;
         syncb_sync  <= 3'b111;
     end else begin
-        if (sample_en_a) begin
+        if (pclk_en) begin
             rxca_sync_s <= {rxca_sync_s[1:0], rxca};
             txca_sync_s <= {txca_sync_s[1:0], txca};
+            rxcb_sync_s <= {rxcb_sync_s[1:0], rxcb};
+            txcb_sync_s <= {txcb_sync_s[1:0], txcb};
+        end
+        if (sample_en_a) begin
             rxda_sync_s <= {rxda_sync_s[1:0], rxda};
         end
         if (sample_en_b) begin
-            rxcb_sync_s <= {rxcb_sync_s[1:0], rxcb};
-            txcb_sync_s <= {txcb_sync_s[1:0], txcb};
             rxdb_sync_s <= {rxdb_sync_s[1:0], rxdb};
         end
-        ctsa_sync  <= {ctsa_sync[1:0],  ctsa_n};
-        ctsb_sync  <= {ctsb_sync[1:0],  ctsb_n};
-        dcda_sync  <= {dcda_sync[1:0],  dcda_n};
-        dcdb_sync  <= {dcdb_sync[1:0],  dcdb_n};
+        ctsa_sync  <= {ctsa_sync[1:0],  wr14_a[4] ? rtsa_n : ctsa_n};
+        ctsb_sync  <= {ctsb_sync[1:0],  wr14_b[4] ? rtsb_n : ctsb_n};
+        dcda_sync  <= {dcda_sync[1:0],  wr14_a[4] ? dtra_n : dcda_n};
+        dcdb_sync  <= {dcdb_sync[1:0],  wr14_b[4] ? dtrb_n : dcdb_n};
         synca_sync <= {synca_sync[1:0], synca_n};
         syncb_sync <= {syncb_sync[1:0], syncb_n};
     end
 end
 
-wire rxca_tick = sample_en_a && (rxca_sync_s[2:1] == 2'b01);
-wire txca_tick = sample_en_a && (txca_sync_s[2:1] == 2'b01);
-wire rxcb_tick = sample_en_b && (rxcb_sync_s[2:1] == 2'b01);
-wire txcb_tick = sample_en_b && (txcb_sync_s[2:1] == 2'b01);
+wire rxca_tick = pclk_en && (rxca_sync_s[2:1] == 2'b01);
+wire txca_tick = pclk_en && (txca_sync_s[2:1] == 2'b01);
+wire rxcb_tick = pclk_en && (rxcb_sync_s[2:1] == 2'b01);
+wire txcb_tick = pclk_en && (txcb_sync_s[2:1] == 2'b01);
 
 //----------------------------------------------------------------------------
 // Baud Rate Generators: baud = f_src / (2 * (TC + 2) * ClockMode)

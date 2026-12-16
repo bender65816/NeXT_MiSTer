@@ -47,9 +47,14 @@ wire        m_err;
 
 wire        int_scc, int_scc_dma;
 wire        txd_a, txd_b;
+wire        rtsa_n, dtra_n, rtsb_n, dtrb_n;
 reg         ext_cross = 0;
-wire        rxd_a = ext_cross ? txd_b : 1'b1;
-wire        rxd_b = ext_cross ? txd_a : 1'b1;
+wire        rxd_a  = ext_cross ? txd_b  : 1'b1;
+wire        rxd_b  = ext_cross ? txd_a  : 1'b1;
+wire        ctsa_n = ext_cross ? rtsb_n : 1'b0;
+wire        dcda_n = ext_cross ? dtrb_n : 1'b0;
+wire        ctsb_n = ext_cross ? rtsa_n : 1'b0;
+wire        dcdb_n = ext_cross ? dtra_n : 1'b0;
 
 // Physical RAM aperture model (0x04000000..0x04000FFF)
 reg [31:0] ram [0:1023];
@@ -80,7 +85,9 @@ next_scc #(.CLK_HZ(CLK_HZ)) dut
 	.m_dout(m_dout), .m_ack(m_ack), .m_err(m_err),
 	.int_scc(int_scc), .int_scc_dma(int_scc_dma),
 	.txd_a(txd_a), .rxd_a(rxd_a),
-	.txd_b(txd_b), .rxd_b(rxd_b)
+	.ctsa_n(ctsa_n), .dcda_n(dcda_n), .rtsa_n(rtsa_n), .dtra_n(dtra_n),
+	.txd_b(txd_b), .rxd_b(rxd_b),
+	.ctsb_n(ctsb_n), .dcdb_n(dcdb_n), .rtsb_n(rtsb_n), .dtrb_n(dtrb_n)
 );
 
 // Z8530 byte write: a = 0(ctrlB), 1(ctrlA), 2(dataB), 3(dataA)
@@ -508,13 +515,90 @@ initial begin
 	rd_dma_csr(csr_v);
 	check(int_scc_dma && (csr_v & 8'h19) == 8'h18,
 	      "CHANNEL_SCC BUSEXC fault on non-RAM DMA pointer");
+	wr_dma_csr(32'h00100000);
+	wr_reg(2'd1, 8'h01, 8'h00);
 
-	// 7. Z8530 7E1 & 8O1 TX->RX parity generation across odd/even popcounts
+	//--------------------------------------------------------------------
+	// 7. RTS/CTS & DTR/DCD modem handshaking (external cross-wire & WR14[4] loopback)
+	//--------------------------------------------------------------------
+	ext_cross = 1;
+	wr_reg(2'd1, 8'h05, 8'h68); // Ch A: DTR=0, RTS=0 -> rtsa_n=1, dtra_n=1 -> Ch B ctsb_n=1, dcdb_n=1
+	repeat (8) @(posedge clk);
+	rd8(2'd0, v);
+	check((v & 8'h28) == 8'h00, "external RTS=0/DTR=0 on Ch A clears CTS/DCD in Ch B RR0");
+	wr_reg(2'd0, 8'h0f, 8'h28); // Ch B WR15: CTSIE | DCDIE
+	wr8(2'd0, 8'h10);           // Ch B Reset Ext/Status
+	wr_reg(2'd0, 8'h01, 8'h01); // Ch B WR1: EXTIE
+	wr_reg(2'd1, 8'h09, 8'h08); // MIE=1
+	wr_reg(2'd1, 8'h05, 8'hEA); // Ch A: DTR=1, RTS=1 -> asserts Ch B CTS & DCD + raises Ext/Status IRQ!
+	repeat (8) @(posedge clk);
+	rd8(2'd0, v);
+	check(int_scc && (v & 8'h28) == 8'h28,
+	      "external RTS=1/DTR=1 on Ch A sets Ch B RR0 CTS|DCD and raises Ext/Status INT_SCC");
+	wr8(2'd0, 8'h10);           // Reset Ext/Status
+	wr_reg(2'd0, 8'h01, 8'h00);
+
+	// WR14[4] local loopback loops Channel A's own RTS->CTS and DTR->DCD
+	wr_reg(2'd0, 8'h05, 8'h68); // keep external Ch B RTS=0/DTR=0 so Ch A external pins are deasserted
+	wr_reg(2'd1, 8'h0e, 8'h10); // Ch A local loopback ON
+	wr_reg(2'd1, 8'h05, 8'h68); // Ch A RTS=0, DTR=0
+	repeat (8) @(posedge clk);
+	rd8(2'd1, v);
+	wr_reg(2'd1, 8'h05, 8'hEA); // Ch A RTS=1, DTR=1
+	repeat (8) @(posedge clk);
+	rd8(2'd1, v2);
+	check(((v & 8'h28) == 8'h00) && ((v2 & 8'h28) == 8'h28),
+	      "WR14[4] local loopback internally loops RTS->CTS and DTR->DCD");
+
+	//--------------------------------------------------------------------
+	// 8. External MIDI ESCLK (1.0 MHz x32 on TRxC and 2.0 MHz x64 on RTxC -> 31,250 baud)
+	//--------------------------------------------------------------------
+	ext_cross = 0;
+	wr_clk8(8'h01);             // SCLKA_ESCLK = 1.0 MHz, PCLK = 3.6864 MHz
+	wr_reg(2'd1, 8'h04, 8'h84); // x32 clock mode, 8N1 (1.0 MHz / 32 = 31,250 baud)
+	wr_reg(2'd1, 8'h0b, 8'h28); // RX & TX clock = TRxC pin (Mac/NeXT external MIDI adapter mode!)
+	wr_reg(2'd1, 8'h0e, 8'h10); // local loopback, BRG off
+	wr_reg(2'd1, 8'h03, 8'hc1);
+	wr_reg(2'd1, 8'h05, 8'hea);
+	wr8(2'd3, 8'h91);
+	midi_clks = 0; v = 0;
+	while (midi_clks < 20000 && ((v & 8'h01) == 8'h00)) begin
+		repeat (12) @(posedge clk);
+		rd8(2'd1, v);
+		midi_clks = midi_clks + 14;
+	end
+	rd8(2'd3, v2);
+	check((v & 8'h01) != 0 && v2 == 8'h91 && midi_clks >= 8200 && midi_clks <= 9800,
+	      "1.0 MHz ESCLK TRxC x32 external MIDI mode frames 0x91 at exact 31,250 baud (320 us)");
+
+	wr_clk8(8'h03);             // 2.0 MHz ESCLK
+	wr_reg(2'd1, 8'h04, 8'hc4); // x64 clock mode, 8N1 (2.0 MHz / 64 = 31,250 baud)
+	wr_reg(2'd1, 8'h0b, 8'h00); // RX & TX clock = RTxC
+	wr8(2'd3, 8'h92);
+	midi_clks = 0; v = 0;
+	while (midi_clks < 20000 && ((v & 8'h01) == 8'h00)) begin
+		repeat (12) @(posedge clk);
+		rd8(2'd1, v);
+		midi_clks = midi_clks + 14;
+	end
+	rd8(2'd3, v2);
+	check((v & 8'h01) != 0 && v2 == 8'h92 && midi_clks >= 8200 && midi_clks <= 9800,
+	      "2.0 MHz ESCLK RTxC x64 external MIDI mode frames 0x92 at exact 31,250 baud (320 us)");
+
+	// 9. Z8530 7E1 & 8O1 TX->RX parity generation across odd/even popcounts
+	wr_reg(2'd1, 8'h09, 8'hc0); // clean SCC reset after 31.25 kbaud stop bit
+	repeat (20) @(posedge clk);
+	ext_cross = 1;
+	wr_clk8(8'h30);
 	wr_reg(2'd1, 8'h01, 8'h00);
 	wr_reg(2'd0, 8'h01, 8'h00);
 	// Configure A -> B external cross-wire for 7E1 (WR4=0x47: x16, 1 stop, even parity; WR3=0x41 7b RX; WR5=0xAA 7b TX)
 	for (i = 0; i < 2; i = i + 1) begin
 		wr_reg(i[1:0], 8'h04, 8'h47);
+		wr_reg(i[1:0], 8'h0b, 8'h50);
+		wr_reg(i[1:0], 8'h0c, 8'h00);
+		wr_reg(i[1:0], 8'h0d, 8'h00);
+		wr_reg(i[1:0], 8'h0e, 8'h03);
 		wr_reg(i[1:0], 8'h03, 8'h41);
 		wr_reg(i[1:0], 8'h05, 8'hAA);
 		wr8(i[1:0], 8'h30); // Error Reset command

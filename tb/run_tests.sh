@@ -106,7 +106,7 @@ vbuild tb_next_hardclock tb_next_hardclock.sv $RTL/next_timer.sv $RTL/next_intc.
 vbuild tb_next_video     tb_next_video.sv $RTL/next_video.sv $RTL/next_vram.sv $RTL/dpram.v
 vbuild tb_next_boot      -I"$CPU" tb_next_boot.sv $NEXTSRC $CPUSRC $HOSTSRC $HOSTINC
 vbuild tb_next_recording -I"$CPU" tb_next_recording.sv $NEXTSRC $CPUSRC
-vbuild tb_next_dbcc28    -DNEXT_TB_CLK_HZ=28000000 -I"$CPU" tb_next_recording.sv $NEXTSRC $CPUSRC
+vbuild tb_next_dbcc28    --top-module tb_next_recording -DNEXT_TB_CLK_HZ=28000000 -I"$CPU" tb_next_recording.sv $NEXTSRC $CPUSRC
 
 # The emu top is only ever compiled by Quartus, so a duplicate
 # declaration or a mistyped port there costs a forty minute build to
@@ -178,6 +178,7 @@ run tb_recording_abort "$WORK/vl_tb_next_recording/tb_next_recording" +abortonly
 run tb_mwf       "$WORK/vl_tb_next_recording/tb_next_recording" +mwf
 run tb_dsp_sys   "$WORK/vl_tb_next_recording/tb_next_recording" +dsp
 run tb_dbcc28    "$WORK/vl_tb_next_dbcc28/tb_next_dbcc28" +dbcc28
+run tb_nbic_berr "$WORK/vl_tb_next_recording/tb_next_recording" +nbic_berr
 
 if [ "${1:-}" = "post" ]; then
 	echo "--- full power-on system test (about 30 minutes, host-dependent) ---"

@@ -32,7 +32,8 @@ next_system #(.CLK_HZ(TB_CLK_HZ),.CLK_REAL_HZ(TB_CLK_HZ),
  .ram_req(req),.ram_we(we),.ram_be(be),.ram_addr(addr),.ram_din(wd),.ram_dout(rd),.ram_ack(ack),
  .btx_addr(11'd0),.btx_rd(1'b0),.btx_done(1'b0),.brx_start(1'b0),
  .brx_len(11'd0),.brx_valid(1'b0),.brx_data(8'd0),
- .scc_rxd_a(1'b1),.scc_rxd_b(1'b1),
+ .scc_rxd_a(1'b1),.scc_cts_a_n(1'b0),.scc_dcd_a_n(1'b0),
+ .scc_rxd_b(1'b1),.scc_cts_b_n(1'b0),.scc_dcd_b_n(1'b0),
  .audio_in(16'sd0),.audio_l(aud_l),.audio_r(aud_r),.dbg_pc(pc),.dbg_halted(halted));
 always @(posedge clk) if (!reset) begin
  if (aud_l > peak_pos) peak_pos <= aud_l;
@@ -81,13 +82,37 @@ task dsp_boot_word(input [23:0] w24);
   store32(32'h02108004,{8'h00,w24});
  end
 endtask
+task probe_rd32(input [31:0] a, input [31:0] dst);
+ begin
+  word(16'h2c4f); // movea.l sp,a6
+  word(16'h4bfa);word(16'h0010); // lea +16(pc),a5 -> resume
+  word(16'h70ff); // moveq #-1,d0
+  word(16'h2039);longword(a); // move.l a,d0 (6B)
+  word(16'h23c0);longword(dst); // move.l d0,dst (6B)
+ end
+endtask
+task probe_wr32(input [31:0] a, input [31:0] v);
+ begin
+  word(16'h2c4f); // movea.l sp,a6
+  word(16'h4bfa);word(16'h000c); // lea +12(pc),a5 -> resume
+  store32(a, v); // move.l #v,a (10B)
+ end
+endtask
+task probe_wr8(input [31:0] a, input [7:0] v);
+ begin
+  word(16'h2c4f); // movea.l sp,a6
+  word(16'h4bfa);word(16'h000a); // lea +10(pc),a5 -> resume
+  store8(a, v); // move.b #v,a (8B)
+ end
+endtask
 integer i,n;
-bit abort_only, mwf_test, dsp_test, dbcc28_test;
+bit abort_only, mwf_test, dsp_test, dbcc28_test, nbic_test;
 initial begin
  abort_only=$test$plusargs("abortonly");
  mwf_test=$test$plusargs("mwf");
  dsp_test=$test$plusargs("dsp");
  dbcc28_test=$test$plusargs("dbcc28");
+ nbic_test=$test$plusargs("nbic_berr");
  for(i=0;i<8192;i=i+1)ram[i]=32'h12345678;
  for(i=0;i<65536;i=i+1)dut.rom.mem[i]=16'h4e71;
  rp=0;longword(32'h04007ff0);longword(32'h01000100);
@@ -205,6 +230,60 @@ initial begin
   store8(32'h0b000010,8'h1b);
   word(16'h23f9);longword(32'h0b000010);longword(32'h04001138);
   store32(32'h04000104,32'h600df00d);word(16'h60fe);
+ end else if(nbic_test)begin
+  // Vector 2 handler at ROM 0x01000080 (rp=64): addq.l #1,$04001200; movea.l a6,sp; jmp (a5)
+  rp=64;
+  word(16'h52b9);longword(32'h04001200);
+  word(16'h2e4e);word(16'h4ed5);
+  // Main program at 0x01000100 (rp=128): if warm-reboot cookie 0x04001260 == 0x52454254,
+  // verify NBIC reset back to 0x00000000 after BMAP warm reset and finish!
+  rp=128;
+  word(16'h0cb9);longword(32'h52454254);longword(32'h04001260); // cmpi.l #'REBT',$04001260
+  word(16'h6616); // bne.s +22 (skip warm-reboot completion path on cold boot)
+  word(16'h23f9);longword(32'h02020000);longword(32'h04001264); // read post-warm-reset NBIC ctrl
+  store32(32'h04000104,32'h600df00d);word(16'h60fe);
+  // Cold boot path: install VBR = 0x04000400, vector 2 = 0x01000080
+  word(16'h46fc);word(16'h2700);
+  store32(32'h04000408,32'h01000080);
+  store32(32'h04001200,32'd0);
+  word(16'h203c);longword(32'h04000400);word(16'h4e7b);word(16'h0801); // movec d0,vbr
+  // 1. NBIC reset defaults & R/W behavior
+  probe_rd32(32'h02020000, 32'h04001204); // reset ctrl = 0x00000000 (0 faults)
+  probe_rd32(32'hF0FFFFF0, 32'h04001208); // reset slot 0 ID0 = 0x80000000 (0 faults)
+  probe_wr32(32'h02020000, 32'h18000000);
+  probe_rd32(32'h02020000, 32'h0400120c); // read back 0x18000000 (0 faults)
+  probe_wr32(32'h02020004, 32'hC0123456); // write NBIC ID (0 faults)
+  probe_rd32(32'h02020004, 32'h04001210); // W-only: MUST Bus-Error (fault #1)
+  probe_rd32(32'h02020008, 32'h04001214); // > +7: MUST Bus-Error (fault #2)
+  probe_rd32(32'hF0FFFFE8, 32'h04001218); // intstatus = 0 (still 2 faults)
+  probe_wr8 (32'hF0FFFFE8, 8'h80);        // R-only: MUST Bus-Error (fault #3)
+  probe_wr8 (32'hF0FFFFEC, 8'h80);        // intmask write OK (still 3 faults)
+  probe_rd32(32'hF0FFFFEC, 32'h0400121c); // intmask read = 0x80000000
+  probe_rd32(32'hF0FFFFF0, 32'h04001220); // ID byte 0 = 0xC0000000
+  probe_rd32(32'hF0FFFFF4, 32'h04001224); // ID byte 1 = 0x12000000
+  probe_rd32(32'hF0FFFFF8, 32'h04001228); // ID byte 2 = 0x34000000
+  probe_rd32(32'hF0FFFFFC, 32'h0400122c); // ID byte 3 = 0x56000000
+  probe_wr32(32'hF0FFFFF0, 32'hDEADBEEF); // R-only: MUST Bus-Error (fault #4)
+  probe_rd32(32'hF0FFFFE4, 32'h04001230); // < 0xE8: MUST Bus-Error (fault #5)
+  probe_rd32(32'hF2FFFFF0, 32'h04001234); // empty Slot 2: MUST Bus-Error (fault #6)
+  // 2. Strict Bus-Error map: ROM write, BMAP >= +0x40, Memory Timing, I/O holes & color probe
+  probe_wr32(32'h01000200, 32'h11223344); // ROM write: MUST Bus-Error (fault #7)
+  probe_wr32(32'h020C0038, 32'hA5000000); // valid BMAP +0x38 (still 7 faults)
+  probe_rd32(32'h020C0040, 32'h04001238); // BMAP +0x40: MUST Bus-Error (fault #8)
+  probe_wr32(32'h02106010, 32'h11223344); // Memory Timing +0..+3 OK
+  probe_wr8 (32'h02106014, 8'h55);        // Memory Timing +4 OK
+  probe_rd32(32'h02006010, 32'h0400123c); // read back 0x11223344
+  probe_wr8 (32'h02106015, 8'h66);        // Memory Timing +5: MUST Bus-Error (fault #9)
+  probe_rd32(32'h02000000, 32'h04001240); // unmapped DMA CSR +0: MUST Bus-Error (fault #10)
+  probe_rd32(32'h02002000, 32'h04001244); // unmapped 0x2000 gap: MUST Bus-Error (fault #11)
+  probe_rd32(32'h02004020, 32'h04001248); // unmapped DMA ptr +0x4020: MUST Bus-Error (fault #12)
+  probe_rd32(32'h0200A000, 32'h0400124c); // unmapped 0xA000 gap: MUST Bus-Error (fault #13)
+  probe_wr8 (32'h02018180, 8'h00);        // monochrome color-video probe: MUST Bus-Error (fault #14)
+  probe_rd32(32'h0201C000, 32'h04001250); // unmapped 0x1C000 gap: MUST Bus-Error (fault #15)
+  // 3. Trigger BMAP warm reboot (0x020C0030 = 0x40000000): must reset 68040 + devices to ROM reset vector!
+  store32(32'h04001260,32'h52454254);
+  store32(32'h020C0030,32'h40000000);
+  word(16'h60fe); // spin until warm_rst_cnt resets CPU to 0x01000100!
  end else begin
  store8(32'h0200e002,8'h02);store8(32'h0200e000,8'h08);
  arm(32'h04002000,32'h04002080);
@@ -265,6 +344,21 @@ initial begin
  if((ram[32'h1138>>2] & 32'hffff0000)!=32'h1b6f0000)
   $fatal(1,"VRAM byte MWF1 lane mask mismatch: %08x",ram[32'h1138>>2]);
  $display("PASS: MWF0-3 Porter-Duff 2-bit raster ops + constant readbacks + D-cache snoop");
+ $display("ALL PASS");$finish;
+ end else if(nbic_test)begin
+ if(ram[32'h1200>>2]!=32'd15)$fatal(1,"expected 15 bus errors, got %0d",ram[32'h1200>>2]);
+ if(ram[32'h1204>>2]!=32'h00000000)$fatal(1,"NBIC reset ctrl got %08x",ram[32'h1204>>2]);
+ if(ram[32'h1208>>2]!=32'h80000000)$fatal(1,"NBIC reset slot0 ID got %08x",ram[32'h1208>>2]);
+ if(ram[32'h120c>>2]!=32'h18000000)$fatal(1,"NBIC ctrl R/W got %08x",ram[32'h120c>>2]);
+ if(ram[32'h1218>>2]!=32'h00000000)$fatal(1,"NBIC intstatus got %08x",ram[32'h1218>>2]);
+ if(ram[32'h121c>>2]!=32'h80000000)$fatal(1,"NBIC intmask got %08x",ram[32'h121c>>2]);
+ if(ram[32'h1220>>2]!=32'hC0000000 || ram[32'h1224>>2]!=32'h12000000 ||
+    ram[32'h1228>>2]!=32'h34000000 || ram[32'h122c>>2]!=32'h56000000)
+  $fatal(1,"NBIC slot 0 ID bytes mismatch: %08x %08x %08x %08x",
+   ram[32'h1220>>2],ram[32'h1224>>2],ram[32'h1228>>2],ram[32'h122c>>2]);
+ if(ram[32'h123c>>2]!=32'h11223344)$fatal(1,"Memory Timing R/W got %08x",ram[32'h123c>>2]);
+ if(ram[32'h1264>>2]!=32'h00000000)$fatal(1,"BMAP warm reset did not reset NBIC ctrl: %08x",ram[32'h1264>>2]);
+ $display("PASS: NBIC (0x02020000 + Slot 0 0xF0FFFFE8..FF), strict Bus-Error map (15/15 faults), and BMAP warm CPU+device reboot");
  $display("ALL PASS");$finish;
  end else begin
  if(!abort_only)begin
