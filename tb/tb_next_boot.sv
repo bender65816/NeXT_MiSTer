@@ -464,7 +464,7 @@ always @(posedge clk) begin
 			    (cpu_addr[16:0] >= 17'h0c000 && cpu_addr[16:0] < 17'h0c004) && !is_write) begin
 				seen_scr1 <= 1;
 				if (cpu_be[3:2] != 2'b00 && cpu_din[31:16] == 16'h0001) scr1_ok <= 1;
-				if (cpu_be[1:0] != 2'b00 && cpu_din[15:0]  == 16'h2052) scr1_ok <= 1;
+				if (cpu_be[1:0] != 2'b00 && cpu_din[15:0]  == 16'h2002) scr1_ok <= 1;
 			end
 
 			if ((cpu_addr[31:24] == 8'h02) &&
@@ -1651,7 +1651,7 @@ initial begin
 	check(seen_entry,   "PC reached reset vector target 0x0100001E");
 	check(dut.cpu.tick_in === 1'b1, "CPU interrupt sampling tick is connected");
 	check(seen_scr1,    "ROM read SCR1");
-	check(scr1_ok,      "SCR1 returned machine id 0x00012052");
+	check(scr1_ok,      "SCR1 returned machine id 0x00012002");
 	check(seen_scr2_wr, "ROM wrote SCR2");
 	check(!dbg_halted,  "CPU not halted");
 

@@ -941,9 +941,14 @@ next_vram vram
 	.b_q(scan_q)
 );
 
+reg [6:0] bright_reg = 7'h7D;
+reg [1:0] bright_pend = 2'd0;
+reg       bright_hi_nz = 1'b0;
+
 next_video video
 (
 	.clk(clk_vid),
+	.bright(bright_reg),
 	.hsync(hsync),
 	.vsync(vsync),
 	.hblank(hblank),
@@ -954,11 +959,41 @@ next_video video
 	.vram_q(scan_q)
 );
 
-// vertical blank into the system clock domain: synchronize the level,
-// pulse on the rising edge
-reg [2:0] vblank_sync;
-always @(posedge clk) vblank_sync <= {vblank_sync[1:0], vblank};
-wire vbl = vblank_sync[1] & ~vblank_sync[2];
+// vertical blank and scanline counter synchronized into the system clock domain
+reg [2:0] vblank_sync, hsync_sync;
+always @(posedge clk) begin
+	vblank_sync <= {vblank_sync[1:0], vblank};
+	hsync_sync  <= {hsync_sync[1:0],  hsync};
+end
+wire vbl        =  vblank_sync[1] & ~vblank_sync[2];
+wire vbl_end    = ~vblank_sync[1] &  vblank_sync[2];
+wire hsync_rise =  hsync_sync[1]  & ~hsync_sync[2];
+
+reg  [9:0] sys_vcnt = 10'd0;
+reg        vid_blk_stb = 1'b0;
+reg  [7:0] vid_blk = 8'd0;
+always @(posedge clk) begin
+	vid_blk_stb <= 1'b0;
+	if (reset) begin
+		sys_vcnt <= 10'd0;
+		vid_blk  <= 8'd0;
+	end else if (vbl) begin
+		sys_vcnt <= 10'd832;
+	end else if (vbl_end) begin
+		sys_vcnt    <= 10'd0;
+		vid_blk     <= 8'h1A;
+		vid_blk_stb <= 1'b1;
+	end else if (hsync_rise) begin
+		sys_vcnt <= sys_vcnt + 10'd1;
+		if (sys_vcnt[1:0] == 2'd3) begin
+			vid_blk_stb <= 1'b1;
+			if (sys_vcnt < 10'd831)
+				vid_blk <= sys_vcnt[9:2] + 8'h1B;
+			else
+				vid_blk <= {3'd0, (sys_vcnt - 10'd831) >> 2} + 8'd1;
+		end
+	end
+end
 
 //----------------------------------------------------------------------------
 // device space
@@ -1019,6 +1054,7 @@ wire io_intc  = sel_io && (io_off[16:12] == 5'h07);             // 0x07000-0x07F
 wire io_scr1  = sel_io && (io_off[16:11] == 6'h18);             // 0x0c000-0x0c7ff
 wire io_sid   = sel_io && (io_off[16:11] == 6'h19);             // 0x0c800-0x0cfff
 wire io_scr2  = sel_io && (io_off[16:11] == 6'h1A);             // 0x0d000-0x0d7ff
+wire io_bright= sel_io && (io_off[16:2]  == 15'h04000);         // 0x10000-0x10003 Brightness
 wire io_timer = sel_io && (io_off[16:12] == 5'h16);             // 0x16000-0x16fff
 wire io_scc   = sel_io && (io_off[16:3]  == 14'h3000);          // 0x18000-0x18007
 wire io_esp   = sel_io && (io_off[16:6]  == 11'h500);           // 0x14000-0x1403f
@@ -1047,12 +1083,42 @@ always @(posedge clk) begin
 	else begin
 		us_presc <= us_tick ? 1'd0 : us_presc + 1'd1;
 		if (us_tick) us_counter <= us_counter + 1'd1;
-		if (io_evt && !is_write && !cpu_addr[1]) evt_latch <= us_counter;
+		if (io_evt && !is_write && !cpu_addr[1] && lanes[1]) evt_latch <= us_counter;
 		if (io_evt && is_write) us_counter <= 0;
 	end
 end
 
-wire [15:0] evt_rdata = cpu_addr[1] ? evt_latch[15:0] : {12'd0, us_counter[19:16]};
+wire [7:0] bright_wbyte = (lanes[1] ? cpu_dout[15:8] : 8'h00) | (lanes[0] ? cpu_dout[7:0] : 8'h00);
+always @(posedge clk) begin
+	if (dev_reset) begin
+		bright_reg   <= 7'h7D;
+		bright_pend  <= 2'd0;
+		bright_hi_nz <= 1'b0;
+	end else if (io_bright && is_write) begin
+		if (!cpu_addr[1]) begin
+			if (lanes == 2'b11 && bright_wbyte == 8'h00) begin
+				bright_pend  <= 2'd3;
+				bright_hi_nz <= 1'b0;
+			end else begin
+				bright_pend  <= 2'd0;
+				bright_hi_nz <= (lanes == 2'b11);
+				bright_reg   <= bright_wbyte[6:0];
+			end
+		end else begin
+			bright_pend <= 2'd0;
+			if (!bright_hi_nz) bright_reg <= bright_wbyte[6:0];
+			else               bright_reg <= bright_reg | bright_wbyte[6:0];
+			bright_hi_nz <= 1'b0;
+		end
+	end else if (bright_pend != 2'd0) begin
+		bright_pend <= bright_pend - 2'd1;
+		if (bright_pend == 2'd1) bright_reg <= 7'd0;
+	end
+end
+
+wire [15:0] bright_rdata = cpu_addr[1] ? {8'h00, 1'b0, bright_reg} : {1'b0, bright_reg, 8'h00};
+wire [15:0] evt_rdata = cpu_addr[1] ? evt_latch[15:0] :
+                        {12'd0, (lanes[1] ? us_counter[19:16] : evt_latch[19:16])};
 
 assign io_rdata = io_enet  ? enet_rdata :
                   io_mo    ? mo_rdata :
@@ -1065,6 +1131,7 @@ assign io_rdata = io_enet  ? enet_rdata :
                   io_dma   ? dma_rdata :
                   io_intc  ? intc_rdata :
                   io_scr   ? scr_rdata :
+                  io_bright ? bright_rdata :
                   io_timer ? timer_rdata :
                   (io_scc | io_scc_dma) ? scc_rdata :
                   io_esp   ? esp_rdata :
@@ -1117,7 +1184,7 @@ next_scr #(.CLK_HZ(CLK_HZ), .CLK_REAL_HZ(CLK_REAL_HZ)) scr
 	.be(lanes),
 	.wdata(cpu_dout),
 	.rdata(scr_rdata),
-	.scr1(32'h00012052),         // 25MHz NeXTcube 68040, 100ns memory
+	.scr1(32'h00012002),         // 25MHz NeXTcube 68040, 100ns memory (sysReg.c:54)
 	.boot_sel(boot_sel),
 	.verbose_boot(verbose_boot),
 	.ts_host(ts_host),
@@ -1171,6 +1238,8 @@ next_dma_stub dma
 	.wdata(cpu_dout),
 	.rdata(dma_rdata),
 	.vbl(vbl),
+	.vid_blk_stb(vid_blk_stb),
+	.vid_blk(vid_blk),
 	.vid_int_set(vid_int_set),
 	.vid_int_clr(vid_int_clr)
 );
@@ -1603,11 +1672,13 @@ next_bmap bmap
 reg soft1_d, soft2_d, scsi_d, flp_d, power_d;
 reg entx_d, enrx_d, entxd_d, enrxd_d, disk_d, diskd_d, sndo_d, sndd_d, km_d, nmi_d;
 reg scsid_d;
-reg pr_d, prd_d, sndi_d, r2md_d, m2rd_d, scc_d, sccd_d;
+reg pr_d, prd_d, sndi_d, r2md_d, m2rd_d, scc_d, sccd_d, rem_d;
 reg dspl3_d, dspl4_d, dspd_d;
+wire int_remote = scr2_0[2];
 always @(posedge clk) begin
 	soft1_d <= softint1;
 	soft2_d <= softint2;
+	rem_d   <= int_remote;
 	power_d <= dev_reset ? 1'b0 : int_power;
 	scsi_d  <= esp_int_scsi;
 	flp_d   <= int_floppy;
@@ -1650,6 +1721,7 @@ wire [31:0] int_set =
 	({31'd0, esp_int_scsi & ~scsi_d} << 12) |
 	({31'd0, int_disk & ~disk_d} << 13) |
 	({31'd0, int_dsp_l4 & ~dspl4_d} << 14) |
+	({31'd0, int_remote & ~rem_d} << 16) |
 	({31'd0, int_scc & ~scc_d} << 17) |
 	({31'd0, int_r2m_dma & ~r2md_d} << 18) |
 	({31'd0, int_m2r_dma & ~m2rd_d} << 19) |
@@ -1680,6 +1752,7 @@ wire [31:0] int_clr =
 	({31'd0, ~esp_int_scsi & scsi_d} << 12) |
 	({31'd0, ~int_disk & disk_d} << 13) |
 	({31'd0, ~int_dsp_l4 & dspl4_d} << 14) |
+	({31'd0, ~int_remote & rem_d} << 16) |
 	({31'd0, ~int_scc & scc_d} << 17) |
 	({31'd0, ~int_r2m_dma & r2md_d} << 18) |
 	({31'd0, ~int_m2r_dma & m2rd_d} << 19) |

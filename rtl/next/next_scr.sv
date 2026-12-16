@@ -169,8 +169,7 @@ endfunction
 wire [15:0] scr1_hi = scr1[31:16];
 wire [15:0] scr1_lo = scr1[15:0];
 
-assign rdata = (reg_id == 2'd0) ? (addr1 ? scr1_lo : scr1_hi) :
-               (reg_id == 2'd1) ? 16'h0000 :                     // slot ID
+assign rdata = (reg_id == 2'd0 || reg_id == 2'd1) ? (addr1 ? scr1_lo : scr1_hi) :
                (addr1 ? {scr2_2, scr2_3} : {scr2_0, scr2_1});
 
 wire       scr2_we    = sel && we && (reg_id == 2'd2);
