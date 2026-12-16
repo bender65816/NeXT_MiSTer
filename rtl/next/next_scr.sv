@@ -484,7 +484,7 @@ always @(posedge clk) begin
 					if (t_hour == 8'h91)      t_hour <= 8'hB2; // 11 AM -> 12 PM
 					else if (t_hour == 8'h92) t_hour <= 8'h81; // 12 AM -> 01 AM
 					else if (t_hour == 8'hB2) t_hour <= 8'hA1; // 12 PM -> 01 PM
-					else                      t_hour <= {t_hour[7:5], bcd_inc({3'd0, t_hour[4:0]})[4:0]};
+					else                      t_hour <= {t_hour[7:5], 5'd0} | bcd_inc({3'd0, t_hour[4:0]});
 				end
 				else t_hour <= bcd_inc(t_hour);
 			end
