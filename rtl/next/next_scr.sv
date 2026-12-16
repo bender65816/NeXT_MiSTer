@@ -120,18 +120,18 @@ reg  [7:0] rtc_addr;
 reg  [4:0] rtc_phase;            // 0..16, matches 'phase' in rtcnvram.c
 reg  [7:0] rtc_val;
 
-reg  [7:0] clkctrl;              // reg 0x31
-reg  [7:0] intctrl;              // reg 0x32
+reg  [7:0] clkctrl = 8'h80;      // reg 0x31 (RTC_START enabled at power-on)
+reg  [7:0] intctrl = 8'h00;      // reg 0x32
+reg        rtc_firstup = 1'b1;   // reg 0x30 bit 4 (RTC_FIRSTUP, cleared on read)
 
-// time of day, BCD (seeded from ts_host; the date does not roll over at
-// midnight, the guest keeps its own calendar once booted)
+// time of day, BCD (seeded from ts_host; rolls over calendar date at midnight)
 reg  [7:0] t_sec = 8'h00, t_min = 8'h00, t_hour = 8'h00;
 reg  [7:0] t_wday = 8'h01, t_mday = 8'h01, t_month = 8'h01, t_year = 8'h00;
 
-// one second tick
+// one second tick (gated on clkctrl[7] = RTC_START)
 localparam integer SEC_DIV = CLK_REAL_HZ;
 reg [$clog2(SEC_DIV)-1:0] sec_presc = 0;
-wire sec_tick = (sec_presc == SEC_DIV-1);
+wire sec_tick = clkctrl[7] && (sec_presc == SEC_DIV-1);
 
 function [7:0] bcd_inc;
 	input [7:0] v;
@@ -152,6 +152,7 @@ function [7:0] clock_get;
 			4'h4: clock_get = t_mday;
 			4'h5: clock_get = t_month;
 			4'h6: clock_get = t_year;
+			4'h8: clock_get = {3'b000, rtc_firstup, 4'b0000};
 			4'h9: clock_get = clkctrl;
 			4'hA: clock_get = intctrl;
 			default: clock_get = 8'h00;
@@ -304,15 +305,24 @@ initial begin
 end
 
 reg boot_init = 1'b1;
+reg nv_blank_init = 1'b0;
+reg ck_blank = 1'b0;
 
 wire       rtc_nvram_we = !reset && !(scr2_we && addr1 && be[1] && !w_scr2_2[0]) &&
                           rtc_step && (next_phase == 5'd16) && rtc_is_write && !rtc_is_clock;
 wire       ck_active    = ck_run && !(boot_init || config_reset) && !nv_active;
-wire       ck_is_ovw    = (!force_4b && !nv_loaded && (ck_idx == 6'd14)) ||
+wire       ck_is_ovw    = (ck_blank && (ck_idx < 6'd18)) ||
+                          (!force_4b && !nv_loaded && (ck_idx == 6'd14)) ||
                           ((ck_idx >= 6'd18) && (ck_idx < 6'd30));
 // Toggle VERBOSE_POT (bit 3 = 0x08) on top of the ROM's quiet POST default (0x11).
-wire [7:0] ck_ovw_byte  = (ck_idx == 6'd14) ? (ck_verbose ? 8'h19 : 8'h11)
-                                            : boot_byte(ck_idx[4:0], ck_bootdev, ck_cdu);
+// When an uninitialized all-zero .nvr image is loaded (!nv_loaded && ck_blank),
+// restore factory defaults across bytes 0..17 (NI_RESET=9 in nvram[0..2]).
+wire [7:0] ck_ovw_byte  = (ck_idx == 6'd0)  ? 8'h94 :
+                          (ck_idx == 6'd1)  ? 8'h0F :
+                          (ck_idx == 6'd2)  ? 8'h40 :
+                          (ck_idx == 6'd14) ? (force_4b ? 8'h4B : (ck_verbose ? 8'h19 : 8'h11)) :
+                          (ck_idx <  6'd18) ? 8'h00 :
+                                              boot_byte(ck_idx[4:0], ck_bootdev, ck_cdu);
 wire [7:0] ck_acc_byte  = ck_prev_ovw ? ck_prev_byte : nvram_q;
 wire [4:0] nvram_addr   = nv_active ? nv_addr :
                           ck_active ? ((ck_idx == 6'd31) ? 5'd30 :
@@ -402,11 +412,16 @@ always @(posedge clk) begin
 	nv_dirty  <= 1'b0;
 	if (nv_we) begin
 		ck_run <= 1'b0;
+		if (nv_addr == 5'd0)
+			nv_blank_init <= (nv_wdata == 8'h00);
+		else if (nv_wdata != 8'h00)
+			nv_blank_init <= 1'b0;
 	end
 	else if ((boot_init || config_reset) && !preserve_nvram) begin
 		ck_bootdev    <= bootdev;
 		ck_cdu        <= cd_unit;
 		ck_verbose    <= verbose_boot;
+		ck_blank      <= nv_blank_init && !nv_loaded;
 		ck_run        <= 1'b1;
 		ck_idx        <= 6'd0;
 		ck_sum        <= 20'd0;
@@ -431,22 +446,28 @@ always @(posedge clk) begin
 		end
 		else begin
 			ck_run <= 1'b0;
+			if (ck_blank) begin
+				ck_blank      <= 1'b0;
+				nv_blank_init <= 1'b0;
+				nv_dirty      <= 1'b1;
+			end
 		end
 	end
 
-	// The time of day keeps counting across a reset.  dev_reset carries
-	// the CPU's RESET instruction, and the ROM's clock test waits up to
-	// 1100 milliseconds for the seconds register to change: restarting
-	// the prescaler on every RESET stops it ever getting there, which
-	// is POST error 91.
-	sec_presc <= sec_tick ? 1'd0 : sec_presc + 1'd1;
+	// The time of day keeps counting across a reset when clkctrl[7] (RTC_START)
+	// is enabled.  dev_reset carries the CPU's RESET instruction, and the ROM's
+	// clock test waits up to 1100 milliseconds for the seconds register to
+	// change: restarting the prescaler on every RESET stops it ever getting
+	// there, which is POST error 91.
+	if (clkctrl[7])
+		sec_presc <= sec_tick ? 1'd0 : sec_presc + 1'd1;
 	if (sec_tick) begin
 		if (t_sec == 8'h59) begin
 			t_sec <= 8'h00;
 			if (t_min == 8'h59) begin
 				t_min <= 8'h00;
-				if (t_hour == 8'h23) begin
-					t_hour <= 8'h00;
+				if (t_hour[7] ? (t_hour == 8'hB1) : (t_hour == 8'h23)) begin
+					t_hour <= t_hour[7] ? 8'h92 : 8'h00;
 					t_wday <= (t_wday == 8'h07) ? 8'h01 : (t_wday + 8'h01);
 					if (t_mday == rtc_last_mday) begin
 						t_mday <= 8'h01;
@@ -457,6 +478,12 @@ always @(posedge clk) begin
 						else t_month <= bcd_inc(t_month);
 					end
 					else t_mday <= bcd_inc(t_mday);
+				end
+				else if (t_hour[7]) begin
+					if (t_hour == 8'h91)      t_hour <= 8'hB2; // 11 AM -> 12 PM
+					else if (t_hour == 8'h92) t_hour <= 8'h81; // 12 AM -> 01 AM
+					else if (t_hour == 8'hB2) t_hour <= 8'hA1; // 12 PM -> 01 PM
+					else                      t_hour <= {t_hour[7:5], bcd_inc({3'd0, t_hour[4:0]})[4:0]};
 				end
 				else t_hour <= bcd_inc(t_hour);
 			end
@@ -515,13 +542,12 @@ always @(posedge clk) begin
 	if (reset) begin
 		scr2_0 <= 8'h00;
 		scr2_1 <= 8'h00;
-		scr2_2 <= 8'h00;   // non-turbo reset values, SCR_Reset() in sysReg.c
+		scr2_2 <= 8'h04;   // non-turbo: RTDATA idles high when RTCE=0 (rtc_interface_reset)
 		scr2_3 <= 8'h00;
 		rtc_phase <= 0;
 		rtc_addr <= 0;
 		rtc_val <= 0;
-		clkctrl <= 8'h00;
-		intctrl <= 8'h00;
+		intctrl[6] <= 1'b0; // clear RTC_POWERDOWN while preserving battery-backed clkctrl
 	end
 	else begin
 
@@ -539,9 +565,11 @@ always @(posedge clk) begin
 
 		// RTC serial interface, oldrtc_interface_io() in rtcnvram.c
 		if (scr2_we && addr1 && be[1] && !w_scr2_2[0]) begin
-			// RTCE low resets the interface
+			// RTCE low resets the interface and pulls RTDATA high on non-Turbo
 			rtc_phase <= 0;
 			rtc_addr <= 0;
+			rtc_val <= 0;
+			scr2_2 <= {w_scr2_2[7:3], 1'b1, w_scr2_2[1:0]};
 		end
 		else if (rtc_step) begin
 			if (next_phase <= 5'd8) begin
@@ -552,6 +580,10 @@ always @(posedge clk) begin
 				if (rtc_is_write) rtc_val <= rtc_wr_byte;
 				else              rtc_val <= rtc_val_cur;
 
+				if ((next_phase == 5'd9) && !rtc_is_write && rtc_is_clock &&
+				    (rtc_addr[6:0] == 7'h30))
+					rtc_firstup <= 1'b0;
+
 				// reflect the interface data bit in SCR2 byte 2 readback
 				scr2_2 <= {w_scr2_2[7:3], rtc_bit_out, w_scr2_2[1:0]};
 
@@ -561,8 +593,8 @@ always @(posedge clk) begin
 							case (rtc_addr[6:0])
 								7'h20: t_sec  <= rtc_wr_byte;
 								7'h21: t_min  <= rtc_wr_byte;
-								7'h22: t_hour <= rtc_wr_byte;
-								7'h23: t_wday <= rtc_wr_byte;
+								7'h22: t_hour <= rtc_wr_byte & 8'hBF;
+								7'h23: t_wday <= rtc_wr_byte & 8'h07;
 								7'h24: t_mday <= rtc_wr_byte;
 								7'h25: t_month<= rtc_wr_byte;
 								7'h26: t_year <= rtc_wr_byte;
@@ -576,9 +608,9 @@ always @(posedge clk) begin
 					// address auto-increment with the wrap rules from
 					// oldrtc_interface_io()
 					case (rtc_addr)
-						8'h9F:   rtc_addr <= 8'h00;
-						8'hB2:   rtc_addr <= 8'h20;
-						default: rtc_addr <= rtc_addr + 8'd1;
+						8'h1F, 8'h9F: rtc_addr <= 8'h00;
+						8'h32, 8'hB2: rtc_addr <= 8'h20;
+						default:      rtc_addr <= rtc_addr + 8'd1;
 					endcase
 					rtc_phase <= 5'd8;
 				end
