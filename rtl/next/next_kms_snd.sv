@@ -804,7 +804,7 @@ always @(posedge clk) begin
 		end
 
 		if (csr_write) begin
-			if (csr_or[4]) s_csr <= s_csr & ~8'b00001011;
+			if (csr_or[4]) s_csr <= s_csr & ~8'b00011011;
 			if (csr_or[1]) s_csr[1] <= 1;
 			if (csr_or[0]) s_csr[0] <= 1;
 			if (csr_or[3]) s_csr[3] <= 0;

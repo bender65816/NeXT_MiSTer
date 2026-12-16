@@ -105,7 +105,8 @@ next_scsi #(.CLK_HZ(1000000), .CD_UNITS(6'b001000)) dut   // target 3 is a CD-RO
 	.sd_buff_din(sd_buff_din), .sd_buff_wr(sd_buff_wr),
 	.flp_select(flp_select), .flp_req(flp_req), .flp_wr(flp_wr),
 	.flp_len(flp_len), .flp_addr(flp_addr), .flp_bwe(flp_bwe),
-	.flp_bwdata(flp_bwdata), .flp_bq(flp_bq), .flp_done(flp_done)
+	.flp_bwdata(flp_bwdata), .flp_bq(flp_bq), .flp_done(flp_done),
+	.sd_busy(), .cd_fwd_stb(), .cd_rst_stb()
 );
 
 //----------------------------------------------------------------------------
@@ -2227,6 +2228,22 @@ initial begin
 	check(ram_byte(BUF + 1) == 8'h15, "cd read sub-channel: audio status 0x15 (no status) after stop");
 	finish_command(sts);
 
+	// PLAY AUDIO MSF followed by SCSI Bus Reset (0x03) stops HPS CD-DA playback
+	select_atn10_target(3'd3, 8'h47, 8'h00, 8'h00, 8'h00, 8'h02, 8'h00,
+	                    8'h00, 8'h02, 8'h04, 8'h00);
+	wait_irq; read_intr(intr);
+	finish_command(sts);
+	esp_wr8(6'h03, 8'h03); // Reset SCSI Bus
+	wait_irq; read_intr(intr);
+	select_atn10_target(3'd3, 8'h42, 8'h02, 8'h40, 8'h01, 8'h00, 8'h00,
+	                    8'h00, 8'h00, 8'h10, 8'h00);
+	wait_irq; read_intr(intr);
+	ti_dma_in(17'd16, BUF, BUF + 32'd32);
+	read_intr(intr);
+	flush_dma_in_words(2);
+	check(ram_byte(BUF + 1) == 8'h15, "cd read sub-channel: SCSI bus reset (0x03) stops CD-DA playhead");
+	finish_command(sts);
+
 	// a transport command to a disk target is an invalid command
 	select_atn10_target(3'd0, 8'h47, 8'h00, 8'h00, 8'h00, 8'h02, 8'h00,
 	                    8'h00, 8'h05, 8'h00, 8'h00);
@@ -2835,6 +2852,17 @@ initial begin
 	esp_wr8(6'h03, 8'h10);
 	wait_irq; read_intr(intr);
 	check(intr == 8'h20, "MSG_ABORT (0x06) aborts in-flight command and disconnects with INTR_DC");
+
+	// 53C90A CFG2 (0x0B) write/readback & DMA_RESET clearing BUSEXC
+	esp_wr8(6'h0B, 8'hEA);
+	esp_rd8(6'h0B, v);
+	check(v == 8'h6A, "53C90A conf2 (0x0B) writes and reads back masked to 0x7F");
+	esp_wr8(6'h0B, 8'h00);
+	ini_wr32(BUF + 32'd1); ptr_wr32(6'h14, BUF + 32'd16);
+	csr_cmd(8'h01); // misaligned -> BUSEXC
+	check(dut.d_csr[4] && dut.d_csr[3], "misaligned SCSI DMA sets BUSEXC|COMPLETE");
+	csr_cmd(8'h10); // DMA_RESET
+	check(!dut.d_csr[4] && !dut.d_csr[3], "SCSI DMA_RESET clears BUSEXC and COMPLETE");
 
 	check(zero_cause == 0,
 	      "the ESP never raised an interrupt whose cause reads back as zero");
