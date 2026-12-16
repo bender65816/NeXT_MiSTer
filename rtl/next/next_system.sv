@@ -329,11 +329,17 @@ assign dbg_pc  = debug_status[31:0];
 // last entry, saturating at the floor: a stall must not count toward
 // the next interval, or the loop settles below the floor.
 localparam DBCC_S = 8'd53;      // ap040_core.v S_DBCC1: re-check on every CPU drop
-localparam [2:0] DBCC_FLOOR_W = DBCC_FLOOR;
+localparam [2:0] DBCC_FLOOR_W = DBCC_FLOOR[2:0];
+localparam       DBCC_FRAC_EN = (CLK_HZ == 28000000) && (DBCC_FLOOR == 4);
+localparam [2:0] DBCC_MAX_W   = DBCC_FRAC_EN ? 3'd5 : DBCC_FLOOR_W;
 wire       in_dbcc    = (debug_status[231:224] == DBCC_S);
 reg        dbcc_prev  = 0;      // in_dbcc last clock
-reg  [2:0] dbcc_since = DBCC_FLOOR_W;
+reg  [2:0] dbcc_since = DBCC_MAX_W;
 reg  [2:0] dbcc_left  = 0;      // stall clocks still owed
+reg  [4:0] dbcc_frac  = 0;      // 12/25 fractional cadence accumulator at 28 MHz
+wire [5:0] dbcc_fsum  = {1'b0, dbcc_frac} + 6'd12;
+wire       dbcc_fcarry= DBCC_FRAC_EN && (dbcc_fsum >= 6'd25);
+wire [2:0] dbcc_target= dbcc_fcarry ? (DBCC_FLOOR_W + 3'd1) : DBCC_FLOOR_W;
 wire       dbcc_entry = in_dbcc & ~dbcc_prev;
 wire       dbcc_stall = (dbcc_left != 0);
 
@@ -346,15 +352,18 @@ always @(posedge clk) begin
 	dbcc_prev <= in_dbcc;
 	if (reset) begin
 		dbcc_left  <= 0;
-		dbcc_since <= DBCC_FLOOR_W;
+		dbcc_since <= DBCC_MAX_W;
+		dbcc_frac  <= 0;
 	end
 	else if (dbcc_entry) begin
-		dbcc_left  <= (dbcc_since < DBCC_FLOOR_W) ? DBCC_FLOOR_W - dbcc_since : 3'd0;
+		dbcc_left  <= (dbcc_since < dbcc_target) ? (dbcc_target - dbcc_since) : 3'd0;
 		dbcc_since <= clkena ? 3'd1 : 3'd0;
+		if (DBCC_FRAC_EN)
+			dbcc_frac <= dbcc_fcarry ? (dbcc_fsum[4:0] - 5'd25) : dbcc_fsum[4:0];
 	end
 	else begin
 		if (dbcc_left != 0) dbcc_left <= dbcc_left - 1'd1;
-		if (clkena && dbcc_since != DBCC_FLOOR_W) dbcc_since <= dbcc_since + 1'd1;
+		if (clkena && dbcc_since != DBCC_MAX_W) dbcc_since <= dbcc_since + 1'd1;
 	end
 end
 assign dbg_ipl = ipl_level;

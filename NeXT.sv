@@ -342,21 +342,18 @@ assign scc_rxd_a = uart_on_b ? 1'b1      : UART_RXD;
 assign scc_rxd_b = uart_on_b ? UART_RXD  : 1'b1;
 
 // CLK_HZ sets the machine's microsecond tick: with the 28 MHz system
-// clock this is a virtual microsecond (the machine runs at 112 percent
-// of real time, uniformly), chosen to satisfy the boot ROM's CPU-speed
-// calibration invariant (see DBCC_FLOOR in next_system.sv):
-//     (CLK_HZ / 1e6) = 6.25 * DBCC_FLOOR
-// The ROM's delay() loop is a bare dbf, which the Quadra 800 AP68040
-// tree runs in 2 clocks per iteration (measured, docs/CPU_NEXT_PORT.md);
-// the host keeps consecutive DBcc executions 4 enabled clocks apart, as
-// on a real 68040, so 6.25 iterations per microsecond need 25 clocks.
-// Nothing else is slowed (CPU_PACE 1/1).
+// CLK_HZ = 28 MHz matches the real clk_sys 1:1 (US_DIV = 28 -> exact
+// 1.000000 us microsecond tick across hardclock, Event Counter, SCSI, MO,
+// Floppy, Ethernet, and KMS, with zero wall-clock drift against RTC/audio).
+// next_system applies a 12/25 fractional 4/5-clock DBCC floor (4.48 clks/dbf
+// -> 28 / 4.48 = 6.25 iterations/us exact) so Boot ROM delay() calibration
+// passes identically to a real 25 MHz 68040.
 next_system #(
-	.CLK_HZ(25000000),
+	.CLK_HZ(28000000),
 	.DBCC_FLOOR(4),
 	.CPU_PACE_NUM(1),
 	.CPU_PACE_DEN(1),
-	.CLK_REAL_HZ(28000000),   // the real clk_sys, so the clock keeps time
+	.CLK_REAL_HZ(28000000),
 	.DEBUG_EXCEPTIONS(DEBUG_EXCEPTIONS),
 	.SND_IN_EN(SND_IN_EN)
 ) system

@@ -12,8 +12,13 @@ reg [31:0] rd=0;
 reg ack=0;
 wire signed [15:0] aud_l, aud_r;
 reg signed [15:0] peak_pos = 0, peak_neg = 0;
-next_system #(.CLK_HZ(1000000),.CLK_REAL_HZ(1000000),
- .CPU_PACE_NUM(2),.CPU_PACE_DEN(2),.ROM_INIT_EN(0)) dut(
+`ifdef NEXT_TB_CLK_HZ
+localparam TB_CLK_HZ = `NEXT_TB_CLK_HZ;
+`else
+localparam TB_CLK_HZ = 1000000;
+`endif
+next_system #(.CLK_HZ(TB_CLK_HZ),.CLK_REAL_HZ(TB_CLK_HZ),
+ .CPU_PACE_NUM(1),.CPU_PACE_DEN(1),.ROM_INIT_EN(0)) dut(
  .clk(clk),.clk_vid(clk),.reset(reset),.ps2_key(11'd0),.ps2_mouse(25'd0),
  .swap_cmd_alt(1'b0),.boot_sel(3'd0),.verbose_boot(1'b0),
  .ts_host(33'd0),.nv_active(1'b0),.nv_addr(5'd0),.nv_wdata(8'd0),.nv_we(1'b0),
@@ -77,16 +82,26 @@ task dsp_boot_word(input [23:0] w24);
  end
 endtask
 integer i,n;
-bit abort_only, mwf_test, dsp_test;
+bit abort_only, mwf_test, dsp_test, dbcc28_test;
 initial begin
  abort_only=$test$plusargs("abortonly");
  mwf_test=$test$plusargs("mwf");
  dsp_test=$test$plusargs("dsp");
+ dbcc28_test=$test$plusargs("dbcc28");
  for(i=0;i<8192;i=i+1)ram[i]=32'h12345678;
  for(i=0;i<65536;i=i+1)dut.rom.mem[i]=16'h4e71;
  rp=0;longword(32'h04007ff0);longword(32'h01000100);
  rp=128;
- if(dsp_test)begin
+ if(dbcc28_test)begin
+  // Enable I-cache, reset 0x0201A000 Event Counter, run 6250 dbf iterations
+  // (expect exact 1000 us at CLK_HZ=28 MHz with 12/25 4/5-clk DBCC)
+  word(16'h203c);longword(32'h00008000);word(16'h4e7b);word(16'h0002); // CACR=IE
+  store32(32'h0201a000,32'd0);
+  word(16'h303c);word(16'd6249); // move.w #6249,d0 (6250 iterations)
+  word(16'h51c8);word(16'hfffe); // dbf d0,*-2
+  word(16'h23f9);longword(32'h0201a000);longword(32'h04000100); // move.l evt,ram[64]
+  store32(32'h04000104,32'h600df00d);word(16'h60fe);
+ end else if(dsp_test)begin
   // Enable 68040 I+D caches with 0x02..0x03 device/BMAP space cache-inhibited
   // so 0x0400_1800 is cached and CHANNEL_DSP DMA exercises D-cache snooping.
   word(16'h203c);longword(32'h0201c040);word(16'h4e7b);word(16'h0006); // DTT0
@@ -211,7 +226,12 @@ initial begin
  while(ram[65]!=32'h600df00d && n<300000)begin @(negedge clk);n=n+1;end
  if(halted || ram[65]!=32'h600df00d)
  $fatal(1,"test did not return: PC=%08x marker=%08x",pc,ram[64]);
- if(dsp_test)begin
+ if(dbcc28_test)begin
+  if(ram[64] < 32'd999 || ram[64] > 32'd1003)
+   $fatal(1,"28 MHz 6250-iter dbf measured %0d us (expected ~1000 us)",ram[64]);
+  $display("PASS: 28 MHz 1:1 us_tick + 12/25 fractional DBCC measured 6250 dbf = %0d us (target 1000 us)",ram[64]);
+  $display("ALL PASS");$finish;
+ end else if(dsp_test)begin
   // Wait a few 44.1kHz DAC ticks for KMS audio FIFO to drain to audio_l/audio_r
   repeat(2500)@(negedge clk);
   // Check 8-point Sine wave: frame0=0, frame2=+0x4000 (+16384), frame4=0, frame6=-0x4000 (0xC000)
