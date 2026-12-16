@@ -124,6 +124,7 @@ reg        brg_out_a, brg_out_b;
 
 reg [2:0]  tx_state_a, tx_state_b;
 reg [7:0]  tx_shift_a, tx_shift_b;
+reg        tx_par_a, tx_par_b;
 reg [3:0]  tx_bit_cnt_a, tx_bit_cnt_b;
 reg [5:0]  tx_sample_cnt_a, tx_sample_cnt_b;
 reg        tx_out_a, tx_out_b;
@@ -337,6 +338,22 @@ function [3:0] get_char_bits;
     end
 endfunction
 
+function calc_tx_parity;
+    input [7:0] d;
+    input [1:0] sel_bits;
+    input       even_p;
+    reg   [7:0] m;
+    begin
+        case (sel_bits)
+            2'b00: m = {3'b000, d[4:0]};
+            2'b01: m = {1'b0,   d[6:0]};
+            2'b10: m = {2'b00,  d[5:0]};
+            2'b11: m = d;
+        endcase
+        calc_tx_parity = (^m) ^ (~even_p);
+    end
+endfunction
+
 function [5:0] get_clk_mult;
     input [1:0] mode;
     begin
@@ -396,6 +413,7 @@ always @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
         tx_state_a      <= TX_IDLE;
         tx_shift_a      <= 8'hFF;
+        tx_par_a        <= 1'b0;
         tx_bit_cnt_a    <= 4'd0;
         tx_sample_cnt_a <= 6'd0;
         tx_out_a        <= 1'b1;
@@ -420,6 +438,7 @@ always @(posedge clk or negedge reset_n) begin
                     tx_sample_cnt_a <= 6'd0;
                     if (!tx_fifo_rempty_a && tx_cts_ok_a) begin
                         tx_shift_a     <= tx_fifo_rdata_a;
+                        tx_par_a       <= calc_tx_parity(tx_fifo_rdata_a, wr5_a[6:5], wr4_a[1]);
                         tx_fifo_ren_a  <= 1'b1;
                         tx_byte_grab_a <= 1'b1;
                         tx_state_a     <= TX_START;
@@ -447,7 +466,7 @@ always @(posedge clk or negedge reset_n) begin
                     end
                 end
                 TX_PARITY: begin
-                    tx_out_a        <= ^tx_shift_a ^ ~wr4_a[1];
+                    tx_out_a        <= tx_par_a;
                     tx_sample_cnt_a <= tx_sample_cnt_a + 1'b1;
                     if (tx_sample_cnt_a == clk_mult_a) begin
                         tx_sample_cnt_a <= 6'd0;
@@ -486,6 +505,7 @@ always @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
         tx_state_b      <= TX_IDLE;
         tx_shift_b      <= 8'hFF;
+        tx_par_b        <= 1'b0;
         tx_bit_cnt_b    <= 4'd0;
         tx_sample_cnt_b <= 6'd0;
         tx_out_b        <= 1'b1;
@@ -510,6 +530,7 @@ always @(posedge clk or negedge reset_n) begin
                     tx_sample_cnt_b <= 6'd0;
                     if (!tx_fifo_rempty_b && tx_cts_ok_b) begin
                         tx_shift_b     <= tx_fifo_rdata_b;
+                        tx_par_b       <= calc_tx_parity(tx_fifo_rdata_b, wr5_b[6:5], wr4_b[1]);
                         tx_fifo_ren_b  <= 1'b1;
                         tx_byte_grab_b <= 1'b1;
                         tx_state_b     <= TX_START;
@@ -537,7 +558,7 @@ always @(posedge clk or negedge reset_n) begin
                     end
                 end
                 TX_PARITY: begin
-                    tx_out_b        <= ^tx_shift_b ^ ~wr4_b[1];
+                    tx_out_b        <= tx_par_b;
                     tx_sample_cnt_b <= tx_sample_cnt_b + 1'b1;
                     if (tx_sample_cnt_b == clk_mult_b) begin
                         tx_sample_cnt_b <= 6'd0;
