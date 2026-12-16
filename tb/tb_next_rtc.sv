@@ -621,6 +621,104 @@ initial begin
 		read_nvram_byte(5'd6, wb);
 		check(wb == 8'hA5 && boot_cmd[0] == "s" && boot_cmd[1] == "d",
 		      "nv_loaded=1 with explicit Disk overrides command while keeping guest bytes");
+
+		// Stream an all-zero (blank) 32-byte .nvr file with nv_loaded=0 and verify
+		// first-boot initialization restores factory defaults (NI_RESET=9: 0x94, 0x0F,
+		// 0x40, 0x11), applies Auto -> "sd", computes valid checksum 0xA78B, and pulses nv_dirty
+		nv_loaded = 1'b0;
+		saw_nv_dirty = 1'b0;
+		nv_active = 1'b1;
+		for (ni = 0; ni < 32; ni = ni + 1) begin
+			@(posedge clk);
+			nv_addr  <= ni[4:0];
+			nv_wdata <= 8'h00;
+			nv_we    <= 1'b1;
+		end
+		@(posedge clk);
+		nv_we <= 1'b0;
+		nv_active <= 1'b0;
+
+		boot_sel = 3'd0;
+		sd_lower_mounted = 3'b001;
+		user_reset;
+		read_boot_state;
+		read_nvram_byte(5'd0, b0);
+		read_nvram_byte(5'd1, b1);
+		read_nvram_byte(5'd2, wb);
+		check(b0 == 8'h94 && b1 == 8'h0F && wb == 8'h40,
+		      "blank .nvr first-boot restores factory header 0x94 0x0F 0x40 (NI_RESET=9)");
+		read_nvram_byte(5'd6, wb);
+		check(wb == 8'h00 && boot_cmd[0] == "s" && boot_cmd[1] == "d" &&
+		      b30 == 8'hA7 && b31 == 8'h8B && saw_nv_dirty,
+		      "blank .nvr first-boot applies Auto->sd with valid checksum 0xA78B and nv_dirty");
+
+		// Subsequent guest writes in the same session still survive user_reset
+		write_nvram_byte(5'd5, 8'h42);
+		user_reset;
+		read_nvram_byte(5'd5, wb);
+		check(wb == 8'h42, "subsequent user_reset after blank init preserves guest NVRAM bytes");
+		write_nvram_byte(5'd5, 8'h00);
+	end
+
+	//----------------------------------------------------------------
+	// MC68HC68T1 accuracy: RTDATA idle high, burst-read wraps,
+	// RTC_FIRSTUP clear-on-read, clkctrl RTC_START stop/start, 12-hr rollover
+	//----------------------------------------------------------------
+	begin : mc68hc68t1_blk
+		reg [7:0] st0, st1, c0, s_a, s_b;
+		reg [15:0] scr2_w;
+
+		rtc_stop;
+		scr2_word1_read(scr2_w);
+		check(scr2_w[10] == 1'b1, "SCR2_RTDATA idles high when RTCE=0");
+
+		// Status reg 0x30: RTC_FIRSTUP (0x10) on first read, cleared to 0x00 on second read
+		rtc_send_byte(8'h30); rtc_recv_byte(st0); rtc_stop;
+		rtc_send_byte(8'h30); rtc_recv_byte(st1); rtc_stop;
+		check(st0 == 8'h10 && st1 == 8'h00,
+		      "RTC status 0x30 reports RTC_FIRSTUP (0x10) once and clears on read");
+
+		// Burst-read wrap 0x1F -> 0x00
+		user_reset;
+		rtc_send_byte(8'h1F);
+		rtc_recv_byte(b31);
+		rtc_recv_byte(b0);
+		rtc_stop;
+		check(b0 == 8'h94, "NVRAM burst read wraps 0x1F -> 0x00");
+
+		// Burst-read wrap 0x32 -> 0x20 (intctrl -> t_sec)
+		write_clock_wday(8'h34, 8'h12, 8'h08, 8'h02, 8'h15, 8'h06, 8'h26);
+		rtc_send_byte(8'hB2); rtc_send_byte(8'h05); rtc_stop;
+		rtc_send_byte(8'h32);
+		rtc_recv_byte(c0);
+		rtc_recv_byte(s_a);
+		rtc_stop;
+		check(c0 == 8'h05 && (s_a == 8'h34 || s_a == 8'h35),
+		      "Clock burst read wraps 0x32 -> 0x20");
+
+		// clkctrl (0x31) defaults to 0x80 (RTC_START); clearing bit 7 stops counter
+		rtc_send_byte(8'h31); rtc_recv_byte(c0); rtc_stop;
+		check(c0 == 8'h80, "RTC clkctrl (0x31) defaults to 0x80 (RTC_START)");
+		rtc_send_byte(8'hB1); rtc_send_byte(8'h00); rtc_stop; // stop clock
+		rtc_send_byte(8'h20); rtc_recv_byte(s_a); rtc_stop;
+		repeat (1500) @(posedge clk);
+		rtc_send_byte(8'h20); rtc_recv_byte(s_b); rtc_stop;
+		check(s_a == s_b, "clearing clkctrl[7] (RTC_STOP) halts RTC seconds counter");
+		rtc_send_byte(8'hB1); rtc_send_byte(8'h80); rtc_stop; // restart clock
+
+		// 12-hour mode (t_hour[7]=1): 11:59:59 AM (0x91) -> 12:00:00 PM (0xB2),
+		// and 11:59:59 PM (0xB1) -> 12:00:00 AM (0x92) + date advance
+		write_clock_wday(8'h59, 8'h59, 8'h91, 8'h03, 8'h10, 8'h07, 8'h26);
+		wait_sec_rollover;
+		read_clock;
+		check(r_hour == 8'hB2 && r_mday == 8'h10,
+		      "RTC 12-hour rollover: 11:59:59 AM (0x91) -> 12:00:00 PM (0xB2)");
+
+		write_clock_wday(8'h59, 8'h59, 8'hB1, 8'h03, 8'h10, 8'h07, 8'h26);
+		wait_sec_rollover;
+		read_clock;
+		check(r_hour == 8'h92 && r_mday == 8'h11 && r_wday == 8'h04,
+		      "RTC 12-hr midnight rollover: 11:59:59 PM (0xB1) -> 12:00:00 AM (0x92)");
 	end
 
 	if (errors == 0) $display("ALL PASS");
