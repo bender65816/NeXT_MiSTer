@@ -308,12 +308,18 @@ always @(posedge clk) begin : m2m_seq
 				if (r2m_next == r2m_limit) begin
 					r2m_csr[0]  <= 1'b0;
 					next_r2m_en = 1'b0;
+				end else if (!r2m_aligned || (r2m_next > r2m_limit)) begin
+					r2m_csr[0]  <= 1'b0;
+					r2m_csr[3]  <= 1'b1;
+					r2m_csr[4]  <= 1'b1;
+					next_r2m_en = 1'b0;
+					r2m_comp_ev = 1'b1;
 				end else begin
 					r2m_csr[0]  <= 1'b1;
 					next_r2m_en = 1'b1;
 				end
 			end
-			if (csr_cmd[3] && !r2m_comp_ev) r2m_csr[3] <= 1'b0;
+			if (csr_cmd[3] && (r2m_csr[0] || csr_cmd[0]) && !r2m_comp_ev) r2m_csr[3] <= 1'b0;
 		end
 
 		if (csr_wr_m2r && (csr_cmd != 8'd0)) begin
@@ -328,12 +334,18 @@ always @(posedge clk) begin : m2m_seq
 				if (m2r_next == m2r_limit) begin
 					m2r_csr[0]  <= 1'b0;
 					next_m2r_en = 1'b0;
+				end else if (!m2r_aligned || (m2r_next > m2r_limit)) begin
+					m2r_csr[0]  <= 1'b0;
+					m2r_csr[3]  <= 1'b1;
+					m2r_csr[4]  <= 1'b1;
+					next_m2r_en = 1'b0;
+					m2r_comp_ev = 1'b1;
 				end else begin
 					m2r_csr[0]  <= 1'b1;
 					next_m2r_en = 1'b1;
 				end
 			end
-			if (csr_cmd[3] && !m2r_comp_ev) m2r_csr[3] <= 1'b0;
+			if (csr_cmd[3] && (m2r_csr[0] || csr_cmd[0]) && !m2r_comp_ev) m2r_csr[3] <= 1'b0;
 		end
 
 		// Arm M2M burst engine when both channels are enabled and 16-byte burst aligned
