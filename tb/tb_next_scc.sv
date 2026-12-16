@@ -520,6 +520,7 @@ initial begin
 		wr8(i[1:0], 8'h30); // Error Reset command
 	end
 	wr8(2'd3, 8'h41); // 'A' (popcount 2 = even -> parity bit 0; MSB bit 7 ignored in 7-bit mode)
+	repeat (40) @(posedge clk); // wait for 1-byte TX holding buffer to move into tx_shift_a
 	wr8(2'd3, 8'hC3); // 'C' | 0x80 (7-bit 'C' = 0x43, popcount 3 = odd -> parity bit 1!)
 	repeat (6000) @(posedge clk);
 	rd_reg(2'd0, 8'h01, v);  // RR1[4] = parity error
@@ -529,7 +530,7 @@ initial begin
 	rd_reg(2'd0, 8'h01, v);
 	rd8(2'd2, v2);
 	check((v & 8'h10) == 8'h00 && v2 == 8'h43,
-	      "Z8530 7E1 TX parity: 'C'|0x80 (7-bit odd popcount) masks bit 7 and passes even parity");
+	      "Z8530 7E1 TX parity: 'C'|0x80 masks bit 7 and passes even parity");
 
 	// 8O1 (WR4=0x45: x16, 1 stop, odd parity; WR3=0xC1 8b RX; WR5=0xEA 8b TX)
 	for (i = 0; i < 2; i = i + 1) begin
@@ -539,6 +540,7 @@ initial begin
 		wr8(i[1:0], 8'h30);
 	end
 	wr8(2'd3, 8'h81); // popcount 2 (even -> odd parity bit = 1)
+	repeat (40) @(posedge clk);
 	wr8(2'd3, 8'h07); // popcount 3 (odd  -> odd parity bit = 0)
 	repeat (6000) @(posedge clk);
 	rd_reg(2'd0, 8'h01, v); rd8(2'd2, v2);
