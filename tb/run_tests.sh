@@ -102,7 +102,7 @@ vbuild tb_next_printer   tb_next_printer.sv $RTL/next_printer.sv
 vbuild tb_next_dsp       tb_next_dsp.sv $RTL/next_dsp_rom.sv $RTL/next_dsp56001.sv
 vbuild tb_next_m2m_dma   tb_next_m2m_dma.sv $RTL/next_m2m_dma.sv
 vbuild tb_next_kbd       tb_next_kbd.sv $RTL/next_kms_snd.sv
-vbuild tb_next_hardclock tb_next_hardclock.sv $RTL/next_timer.sv $RTL/next_intc.sv
+vbuild tb_next_hardclock tb_next_hardclock.sv $RTL/next_timer.sv $RTL/next_intc.sv $RTL/next_dma_stub.sv
 vbuild tb_next_video     tb_next_video.sv $RTL/next_video.sv $RTL/next_vram.sv $RTL/dpram.v
 vbuild tb_next_boot      -I"$CPU" tb_next_boot.sv $NEXTSRC $CPUSRC $HOSTSRC $HOSTINC
 vbuild tb_next_recording -I"$CPU" tb_next_recording.sv $NEXTSRC $CPUSRC

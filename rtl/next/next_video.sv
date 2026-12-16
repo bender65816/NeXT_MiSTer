@@ -20,6 +20,7 @@
 module next_video
 (
 	input         clk,           // 100 MHz, one pixel per clock
+	input   [6:0] bright,        // [6]=UNBLANK, [5:0]=brightness (0..0x3D max)
 
 	output reg    hsync,
 	output reg    vsync,
@@ -82,9 +83,16 @@ wire addr_now  = (v3 < V_ACT) && (h3 < H_ACT) && (h3[2:0] == 3'd0);
 reg [15:0] sr;
 wire active = (vcnt < V_ACT) && (hcnt < H_ACT);
 
-// 0 = white .. 3 = black
+// 0 = white .. 3 = black, scaled by Brightness register (0x02010000)
+reg [6:0] bright_s1 = 7'h7D, bright_s2 = 7'h7D;
+always @(posedge clk) begin
+	bright_s1 <= bright;
+	bright_s2 <= bright_s1;
+end
+wire [6:0] b_scale = (bright_s2[5:0] >= 6'h3D) ? 7'd64 : ({1'b0, bright_s2[5:0]} + 7'd3);
 wire [1:0] px = sr[15:14];
-assign gray = {4{~px}};
+wire [14:0] gray_prod = ({8'd0, b_scale} * {7'd0, {4{~px}}});
+assign gray = bright_s2[6] ? gray_prod[13:6] : 8'h00;
 
 always @(posedge clk) begin
 	if (hcnt == H_TOTAL-1) begin

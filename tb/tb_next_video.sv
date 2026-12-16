@@ -24,9 +24,12 @@ wire  [7:0] gray;
 wire [16:0] scan_addr;
 wire [15:0] scan_q;
 
+reg   [6:0] bright = 7'h7D;
+
 next_video dut
 (
 	.clk(clk),
+	.bright(bright),
 	.hsync(hsync), .vsync(vsync), .hblank(hblank), .vblank(vblank),
 	.gray(gray), .vbl(vbl),
 	.vram_addr(scan_addr), .vram_q(scan_q)
@@ -162,6 +165,20 @@ initial begin
 	      line1_px[4] == 8'hFF && line1_px[5] == 8'hAA &&
 	      line1_px[6] == 8'h55 && line1_px[7] == 8'h00,
 	      "line pitch 288 bytes (word 144 starts line 1)");
+
+	// Test half-brightness dimming (UNBLANK | 29 => scale 32/64 = 50%) and blanking (!UNBLANK)
+	bright = 7'h5D;
+	counting = 0;
+	repeat (1500000) @(posedge clk);
+	check(frame_px[0] == 8'h7F && frame_px[1] == 8'h55 &&
+	      frame_px[2] == 8'h2A && frame_px[3] == 8'h00,
+	      "brightness 0x5D (50%) scales white/light/dark/black to 7F/55/2A/00");
+
+	bright = 7'h3D; // UNBLANK=0 -> screen blanked to black
+	counting = 0;
+	repeat (1500000) @(posedge clk);
+	check(frame_px[0] == 8'h00 && frame_px[1] == 8'h00 && frame_px[7] == 8'h00,
+	      "clearing BRIGHTNESS_UNBLANK (bit 6 = 0) blanks display output to 0x00");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

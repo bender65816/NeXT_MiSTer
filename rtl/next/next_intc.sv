@@ -62,18 +62,12 @@ always @(posedge clk) begin
 		mask <= 32'd0;
 	end
 	else begin
-		// device release then request, then CPU write overrides
+		// device release then request; 0x02007000 (status) is strictly read-only to CPU writes
 		stat <= (stat & ~int_clr) | int_set;
 
-		if (sel & we) begin
-			if (reg_mask) begin
-				if (addr1) mask[15:0]  <= wmerged_lo | FORCED_MASK[15:0];
-				else       mask[31:16] <= wmerged_hi | FORCED_MASK[31:16];
-			end
-			else begin
-				if (addr1) stat[15:0]  <= wmerged_lo;
-				else       stat[31:16] <= wmerged_hi;
-			end
+		if (sel & we & reg_mask) begin
+			if (addr1) mask[15:0]  <= wmerged_lo | FORCED_MASK[15:0];
+			else       mask[31:16] <= wmerged_hi | FORCED_MASK[31:16];
 		end
 	end
 end
