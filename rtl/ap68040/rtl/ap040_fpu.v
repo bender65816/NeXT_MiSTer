@@ -1180,14 +1180,14 @@ always @(posedge clk) begin
 									if (r_unimp) begin
 										a_t <= T_NUM; a_e <= 17'd16257;
 										a_m <= {1'b0, r_din[86:64], 40'd0};
-										r_stag <= 3'd5; fst <= F_NORM;
+										r_stag <= 3'd0; fst <= F_NORM;
 									end
 									else begin
 										unsupp <= 1;
 										capture_datatype(
 										    {3'b010, r_fmt, r_dst, r_op},
-										    {r_din[95], r_din[94:80], 16'd0,
-										     r_din[63:0]}, 3'd5,
+										    {r_din[95], 15'h3F80, 16'd0,
+										     1'b0, r_din[86:64], 40'd0}, 3'd5,
 										    sh_dst, sh_dtag,
 										    1'b0, 1'b0);
 										fst <= F_IDLE;
@@ -1228,14 +1228,14 @@ always @(posedge clk) begin
 									if (r_unimp) begin
 										a_t <= T_NUM; a_e <= 17'd15361;
 										a_m <= {1'b0, r_din[83:32], 11'd0};
-										r_stag <= 3'd5; fst <= F_NORM;
+										r_stag <= 3'd0; fst <= F_NORM;
 									end
 									else begin
 										unsupp <= 1;
 										capture_datatype(
 										    {3'b010, r_fmt, r_dst, r_op},
-										    {r_din[95], r_din[94:80], 16'd0,
-										     r_din[63:0]}, 3'd5,
+										    {r_din[95], 15'h3C00, 16'd0,
+										     1'b0, r_din[83:32], 11'd0}, 3'd5,
 										    sh_dst, sh_dtag,
 										    1'b0, 1'b0);
 										fst <= F_IDLE;

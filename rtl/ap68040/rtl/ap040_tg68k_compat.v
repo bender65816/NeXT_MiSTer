@@ -171,10 +171,11 @@ ap040_bus_timeout #(.COUNTER_BITS(21)) core_stall_watchdog (
 	.clk(clk),
 	.nreset(nreset),
 	.req(mem_req),
-	.complete(mem_ack | mem_flt_mmu),
+	.complete(mem_ack | mem_flt_mmu | berr),
 	.berr(core_stall_flt)
 );
-wire        mem_flt = mem_flt_mmu | core_stall_flt;
+wire        mem_flt  = mem_flt_mmu;
+wire        berr_eff = berr | core_stall_flt;
 
 // MMU to cache
 wire        mm_req, mm_write, mm_instr;
@@ -267,7 +268,7 @@ ap040_core #(
 
 	.ipl(ipl),
 	.ipl_autovector(ipl_autovector),
-	.berr(berr),
+	.berr(berr_eff),
 	.nmi_ack_toggle(nmi_ack_toggle),
 
 	.nresetout(nresetout),
@@ -488,7 +489,7 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		.m_line_valid((AP040_BUS32 != 0) && cache_line_valid),
 		.m_line_tag(cache_line_tag),
 		.m_line_data(cache_line_data),
-		.m_err(berr)
+		.m_err(berr_eff)
 	);
 end
 else begin : g_nocache
@@ -524,7 +525,7 @@ if (AP040_BUS32 == 0) begin : g_bus16
 		.clkena_in(clkena_in),
 
 		.mem_req(b_req),
-		.mem_berr(berr),
+		.mem_berr(berr_eff),
 		.mem_write(b_write),
 		.mem_instr(b_instr),
 		.mem_size(b_size),
@@ -568,7 +569,7 @@ else begin : g_bus32
 		.t_addr(b_addr),
 		.t_wdata(b_wdata),
 		.t_fc(b_fc),
-		.t_berr(berr),
+		.t_berr(berr_eff),
 		.t_ack(b_ack),
 		.t_rdata(b_rdata),
 		.t_active(),
