@@ -101,7 +101,8 @@ module next_scsi #(
 	// sd_hold is high
 	output        sd_busy,
 	input         sd_hold,
-	output reg    cd_fwd_stb     // one clock: a CD transport command was forwarded
+	output reg    cd_fwd_stb,    // one clock: a CD transport command was forwarded
+	output reg    cd_rst_stb     // one clock: SCSI bus/device reset stops CD-DA
 );
 
 // an acknowledge on the shared slot belongs to the audio engine while it holds it
@@ -316,6 +317,8 @@ reg        msel;                 // the DATA OUT in flight is a CD MODE SELECT l
 localparam [1:0] FWD_IDLE = 2'd0, FWD_POSTCMD = 2'd1,
                  FWD_DO_CHK = 2'd2, FWD_FDO = 2'd3;
 reg  [1:0] fwd_ret;              // state after a forwarded command's block write
+reg        cd_play_dirty;
+reg  [1:0] cd_rst_io;
 
 // Streaming DATA OUT sink for FORMAT UNIT defect lists, disk MODE SELECT
 // parameter lists, VERIFY (BytChk=1) and SEND DIAGNOSTIC payloads.
@@ -883,6 +886,13 @@ task automatic message_receive;
 					sn_val      = 1'b0;
 					sn_info_we  = 1'b1;
 					sn_info_src = SNI_ZERO;
+					if (t_is_cd) begin
+						cd_rst_stb <= 1'b1;
+						if (cd_play_dirty) begin
+							cd_play_dirty <= 1'b0;
+							cd_rst_io <= 2'd1;
+						end
+					end
 				end
 			end
 			else if (v != 8'h08 && v != 8'h07) reject = 1;
@@ -1022,6 +1032,11 @@ task automatic start_command;
 				win_act <= 0;
 				msel <= 0;
 				do_sink <= 0; fmt_hdr <= 0; msel_chk <= 0;
+				cd_rst_stb <= 1'b1;
+				if (cd_play_dirty) begin
+					cd_play_dirty <= 1'b0;
+					cd_rst_io <= 2'd1;
+				end
 				if (!configuration[6]) begin         // !CFG1_RESREPT
 					intstatus <= INTR_RST;
 					phase <= PHASE_DO;
@@ -1230,6 +1245,7 @@ task automatic reg_write_odd;
 			5'h02: selecttimeout <= v;
 			5'h03: syncoffset <= v;
 			5'h04: clockconv <= v;
+			5'h05: conf2 <= v & 8'h7F;
 			5'h10: dma_status <= v;
 			default: ;
 		endcase
@@ -1294,7 +1310,8 @@ always @(posedge clk) begin
 		fill_idx <= 0;
 		win_lba <= 0; win_alloc <= 0; win_len <= 0; win_act <= 0;
 		sd_abort_wait <= 0;
-		msel <= 0; fwd_ret <= FWD_IDLE; cd_fwd_stb <= 0;
+		msel <= 0; fwd_ret <= FWD_IDLE; cd_fwd_stb <= 0; cd_rst_stb <= 0;
+		cd_play_dirty <= 0; cd_rst_io <= 0;
 		do_sink <= 0; fmt_hdr <= 0; msel_chk <= 0; msel_ten <= 0;
 		sink_idx <= 0; sink_b2 <= 0; sink_left <= 0;
 		msel_bd_rem <= 0; msel_bd_idx <= 0; msel_blen_bad <= 0;
@@ -1330,7 +1347,24 @@ always @(posedge clk) begin
 		eng_we <= 0;
 		flp_done <= 0;
 		cd_fwd_stb <= 0;
+		cd_rst_stb <= 0;
 		if (sd_abort_wait && !sd_ack_in) sd_abort_wait <= 0;
+		if (cd_rst_io == 2'd1) begin
+			if ((xst == X_IDLE || xst == X_INT_WAIT) &&
+			    !sd_hold && !sd_abort_wait && !win_act && !sd_rd && !sd_wr) begin
+				win_lba   <= WIN_CMD | (32'd3 << 20) | 32'hFF00;
+				sd_wr     <= 1'b1;
+				win_act   <= 1'b1;
+				cd_rst_io <= 2'd2;
+			end
+		end
+		else if (cd_rst_io == 2'd2) begin
+			if (sd_ack) sd_wr <= 1'b0;
+			else if (!sd_wr) begin
+				win_act   <= 1'b0;
+				cd_rst_io <= 2'd0;
+			end
+		end
 		// the response length rides in the block's last two bytes
 		if (in_sd_rd && win_act && sd_buff_wr) begin
 			if (sd_buff_addr == 9'd510) win_len[15:8] <= sd_buff_dout;
@@ -1903,7 +1937,10 @@ always @(posedge clk) begin
 		X_CMD_ACK: begin
 			if (!sd_ack) begin
 				win_act <= 0;
-				if (t_is_cd) cd_fwd_stb <= 1;
+				if (t_is_cd) begin
+					cd_fwd_stb <= 1;
+					cd_play_dirty <= 1;
+				end
 				xst <= (fwd_ret == FWD_DO_CHK)  ? X_DO_CHK :
 				       (fwd_ret == FWD_FDO)     ? X_FDO :
 				       (fwd_ret == FWD_POSTCMD) ? X_POSTCMD : X_IDLE;
@@ -1918,7 +1955,7 @@ always @(posedge clk) begin
 		end
 
 		X_INT_WAIT: begin
-			if (dly_us == 0) begin
+			if (dly_us == 0 && cd_rst_io == 2'd0) begin
 				status[7] <= 1'b1;
 				if (command0[6:0] == 7'h10 || command0[6:0] == 7'h18)
 					transfer_reported <= 1;
@@ -2689,7 +2726,7 @@ always @(posedge clk) begin
 		if (sel_csr & we & !addr[1]) begin
 			d_dev2m <= csr_or[2];
 			if (csr_or != 0) begin
-				if (csr_or[4]) d_csr <= d_csr & ~8'b00001011; // RESET
+				if (csr_or[4]) d_csr <= d_csr & ~8'b00011011; // RESET
 				if (csr_or[5]) begin                            // INITBUF
 					dma_status <= 0;
 					dma_buf_size <= 0;

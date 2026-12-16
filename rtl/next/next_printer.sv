@@ -165,7 +165,7 @@ always @(posedge clk) begin
 		//----------------------------------------------------------------
 		if (sel_csr & we & !addr[1]) begin
 			if (csr_or != 0) begin
-				if (csr_or[4]) d_csr <= d_csr & ~8'b00001011;      // RESET
+				if (csr_or[4]) d_csr <= d_csr & ~8'b00011011;      // RESET
 				if (csr_or[5]) begin                                // INITBUF
 					d_csr[3] <= 0;
 				end

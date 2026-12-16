@@ -189,6 +189,8 @@ reg        frame_done_r;
 reg        fr_half_r;
 assign frame_done = frame_done_r;
 
+localparam [16:0] FRAC_STEP = 17'((64'd44_100 * 64'd65536) / CLK_HZ);
+
 reg signed [15:0] snd_l_t, snd_r_t;
 reg signed [15:0] snd_l_p, snd_r_p;
 reg        [16:0] frac16;              // Q16 segment phase; 65536 * 44100 / CLK_HZ per clock
@@ -200,19 +202,22 @@ always @(posedge clk) begin
 		frac16 <= 0; fr_half_r <= 0; frame_ra <= 0;
 	end else begin
 		frame_done_r <= 1'b0;
-		if (!frac16[16]) frac16 <= frac16 + 17'd103;
+		if (!frac16[16]) frac16 <= frac16 + FRAC_STEP;
 		if (flush) begin
 			widx <= 0; acc <= 0; sph <= 0; fr_half_r <= flush_half;
 		end
 		else if (run && fr_valid[fr_half_r]) begin
-			if (sph == 2'd0) begin
-				acc <= acc + 32'd44_100;
-				if (acc >= (CLK_HZ - 32'd44_100)) begin
-					acc <= acc + 32'd44_100 - CLK_HZ;
-					frame_ra <= {fr_half_r, widx};
-					sph <= 2'd1;
-				end
+			// Advance the 44.1 kHz NCO accumulator on every clock cycle
+			// (including during the 3-cycle sph RAM read pipeline) so the
+			// sample rate is exact 44,100.000 Hz without -0.47% pipeline drag.
+			if (sph == 2'd0 && acc >= (CLK_HZ - 32'd44_100)) begin
+				acc <= acc + 32'd44_100 - CLK_HZ;
+				frame_ra <= {fr_half_r, widx};
+				sph <= 2'd1;
 			end else begin
+				acc <= acc + 32'd44_100;
+			end
+			if (sph != 2'd0) begin
 				sph <= sph + 2'd1;
 				case (sph)
 				2'd1: frame_ra <= {fr_half_r, widx + 11'd1};

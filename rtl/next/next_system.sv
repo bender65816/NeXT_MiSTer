@@ -1463,14 +1463,15 @@ next_scsi #(.CLK_HZ(CLK_HZ), .CD_UNITS(6'b001000)) scsi   // target 3 is the CD-
 	.sd_buff_wr(sd_buff_wr),
 	.sd_busy(scsi_sd_busy),
 	.sd_hold(ca_req | ca_act),
-	.cd_fwd_stb(cd_fwd_stb)
+	.cd_fwd_stb(cd_fwd_stb),
+	.cd_rst_stb(cd_rst_stb)
 );
 
 // The CD-ROM's audio front end shares the CD-ROM slot with the target:
 // while it owns the channel the slot sees its frame request.
 wire  [2:0] scsi_sd_unit;
 wire [31:0] scsi_sd_lba, ca_lba;
-wire        scsi_sd_rd, scsi_sd_busy, ca_req, ca_act, ca_rd, cd_fwd_stb;
+wire        scsi_sd_rd, scsi_sd_busy, ca_req, ca_act, ca_rd, cd_fwd_stb, cd_rst_stb;
 wire  [5:0] ca_blk_cnt;
 assign sd_unit    = ca_act ? 3'd3 : scsi_sd_unit;
 assign sd_lba     = ca_act ? ca_lba : scsi_sd_lba;
@@ -1483,7 +1484,7 @@ next_cd_audio #(.CLK_HZ(CLK_REAL_HZ)) cd_audio
 	.rst(dev_reset),
 	.mounted(cd_mounted),
 	.fwd_stb(cd_fwd_stb),
-	.stop_stb(1'b0),
+	.stop_stb(cd_rst_stb),
 	.scsi_busy(scsi_sd_busy),
 	.ch_req(ca_req),
 	.ch_act(ca_act),

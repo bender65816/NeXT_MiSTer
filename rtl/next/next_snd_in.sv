@@ -191,7 +191,7 @@ always @(posedge clk) begin
 
 		if (csr_write) begin
 			if (csr_cmd[4]) begin
-				csr <= csr & ~8'h0b;
+				csr <= csr & ~8'h1b;
 				if (m_req && !m_ack && !m_err) cancelled <= 1;
 			end
 			if (csr_cmd[5]) sample_count <= 0;
