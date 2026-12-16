@@ -48,7 +48,7 @@ next_enet_dma #(.CLK_HZ(1000000)) dut
 	.btx_req(), .btx_len(), .btx_addr(11'd0), .btx_rd(1'b0),
 	.btx_q(), .btx_ack(), .btx_done(1'b0),
 	.brx_start(1'b0), .brx_len(11'd0), .brx_valid(1'b0),
-	.brx_data(8'd0), .brx_ready(), .enet_mac(),
+	.brx_data(8'd0), .brx_ready(), .enet_mac(), .enet_rx_mode(),
 	.int_en_tx(int_en_tx), .int_en_rx(int_en_rx),
 	.int_en_tx_dma(int_en_tx_dma), .int_en_rx_dma(int_en_rx_dma)
 );
@@ -328,6 +328,44 @@ initial begin
 		      "EN_RX invalid high address reports BUSEXC without 24-bit wrap");
 		check(l[28] && l[27] && !l[24],
 		      "EN_RX CSR: BUSEXC and COMPLETE set, ENABLE clear");
+		wr32(15'h0150, 32'h00100000);
+		rd32(15'h0150, l);
+		check(!l[28] && !l[27], "EN_RX DMA_RESET clears BUSEXC and COMPLETE");
+
+		// Runt (<60B) loopback zero-pad (no stale pkt[] data leak) + saved_next
+		wr8(15'h6008, 8'h00); wr8(15'h6009, 8'h00); wr8(15'h600a, 8'h0f);
+		wr8(15'h600b, 8'h01); wr8(15'h600c, 8'h02); wr8(15'h600d, 8'h03);
+		for (i = 0; i < 6; i = i + 1) ram_set_byte(TX_BASE + i, 8'hff);
+		for (i = 6; i < 20; i = i + 1) ram_set_byte(TX_BASE + i, 8'h55);
+		for (i = 0; i < 68; i = i + 1) ram_set_byte(RX_BASE + i, 8'hEE);
+		wr8(15'h6000, 8'h0f); wr8(15'h6002, 8'h8f);
+		wr32(15'h0150, 32'h00380000);
+		wr32(15'h4350, RX_BASE);
+		wr32(15'h4154, RX_BASE + 32'd64);
+		wr32(15'h0150, 32'h00050000);
+		wr32(15'h0110, 32'h00380000);
+		wr32(15'h4310, TX_BASE);
+		wr32(15'h4114, (TX_BASE + 32'd20 + 32'd15) | 32'h80000000);
+		wr32(15'h0110, 32'h00010000);
+		repeat (8000) @(posedge clk);
+		ok = 1;
+		for (i = 20; i < 64; i = i + 1)
+			if (ram_byte(RX_BASE + i) != 8'h00) ok = 0;
+		check(ok, "20B runt loopback zero-pads bytes 20..63 without leaking stale pkt[]");
+		rd32(15'h4100, l);
+		check(l == TX_BASE, "EN_TX saved_next (0x4100) records packet start");
+		rd32(15'h4140, l);
+		check(l == RX_BASE, "EN_RX saved_next (0x4140) records packet start");
+
+		// TX underflow when DMA hits tx_limit without EN_EOP or SUPDATE
+		wr8(15'h6000, 8'h0f);
+		wr32(15'h0110, 32'h00380000);
+		wr32(15'h4310, TX_BASE);
+		wr32(15'h4114, TX_BASE + 32'd32); // no EN_EOP!
+		wr32(15'h0110, 32'h00010000);
+		repeat (4000) @(posedge clk);
+		rd8(15'h6000, v);
+		check(v[3], "TX without EN_EOP or SUPDATE raises TXSTAT_UNDERFLOW");
 
 		if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

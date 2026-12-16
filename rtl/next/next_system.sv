@@ -192,6 +192,7 @@ module next_system #(
 	input   [7:0] brx_data,
 	output        brx_ready,
 	output [47:0] enet_mac,
+	output  [1:0] enet_rx_mode,
 
 	// Z8530 SCC serial / MIDI channels
 	output        scc_txd_a,
@@ -960,7 +961,9 @@ wire io_enet  = sel_io && !io_off[16] && (
                 (io_off[15:4]  == 12'h600)  ||                  // 0x6000-0x600f MB8795
                 (io_off[15:2]  == 14'h044)  ||                  // 0x0110 EN_TX CSR
                 (io_off[15:2]  == 14'h054)  ||                  // 0x0150 EN_RX CSR
+                (io_off[15:2]  == 14'h1040) ||                  // 0x4100-0x4103 EN_TX saved next
                 (io_off[15:4]  == 12'h411)  ||                  // 0x4110-0x411f EN_TX active
+                (io_off[15:2]  == 14'h1050) ||                  // 0x4140-0x4143 EN_RX saved next
                 (io_off[15:2]  == 14'h1051) ||                  // 0x4144-0x4147 EN_RX saved limit
                 (io_off[15:4]  == 12'h415)  ||                  // 0x4150-0x415f EN_RX active
                 (io_off[15:2]  == 14'h10C4) ||                  // 0x4310
@@ -1196,6 +1199,7 @@ next_enet_dma #(.CLK_HZ(CLK_HZ)) enet
 	.brx_data(brx_data),
 	.brx_ready(brx_ready),
 	.enet_mac(enet_mac),
+	.enet_rx_mode(enet_rx_mode),
 	.int_en_tx(int_en_tx),
 	.int_en_rx(int_en_rx),
 	.int_en_tx_dma(int_en_tx_dma),
