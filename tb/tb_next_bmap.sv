@@ -22,6 +22,9 @@ reg [15:0] wdata = 0;
 reg tpe_link = 0;
 wire [15:0] rdata;
 wire tpe_select;
+wire soft_reset;
+reg  saw_soft_reset = 0;
+always @(posedge clk) if (soft_reset) saw_soft_reset <= 1'b1;
 
 next_bmap dut
 (
@@ -36,7 +39,8 @@ next_bmap dut
 	.tpe_link(tpe_link),
 	.tpe_select(tpe_select),
 	.dsp_hreq_en(),
-	.dsp_txdn_en()
+	.dsp_txdn_en(),
+	.soft_reset(soft_reset)
 );
 
 integer errors = 0;
@@ -103,6 +107,15 @@ initial begin
 	rd16(6'h34, v);
 	check(v[13] && !v[12],
 	      "dropping cable switches readback to disconnected");
+
+	// BMAP_RCNTL (0x04) resets to 0x4000_0000 (BMAP_LO), and writing bit 30
+	// of BMAP_DDIR (0x30) pulses soft_reset
+	rd16(6'h04, v);
+	check(v == 16'h4000, "BMAP_RCNTL (0x04) resets to 0x40000000 (BMAP_LO)");
+	saw_soft_reset = 0;
+	wr16(6'h30, 16'h4000);
+	repeat (2) @(posedge clk);
+	check(saw_soft_reset && !soft_reset, "BMAP_DDIR[30] emits one-shot soft_reset");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

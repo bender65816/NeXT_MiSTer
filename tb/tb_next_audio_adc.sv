@@ -9,8 +9,9 @@ assign adc_bus[2]=shift[11];
 // ADC model: conversion captures the analog level, MSB first on SPI.
 always @(posedge adc_bus[0]) shift=level;
 always @(negedge adc_bus[3]) shift={shift[10:0],1'b0};
+reg [1:0] boost=0;
 next_audio_adc #(.CLK_REAL_HZ(8000000)) dut(
- .clk(clk),.reset(reset),.ADC_BUS(adc_bus),.audio_in(pcm));
+ .clk(clk),.reset(reset),.boost(boost),.ADC_BUS(adc_bus),.audio_in(pcm));
 task check(input bit ok,input string message);
  begin if(!ok)$fatal(1,"FAIL: %s (PCM=%0d)",message,pcm);else $display("PASS: %s",message);end
 endtask
@@ -27,6 +28,10 @@ initial begin
  reset=1;repeat(10)@(negedge clk);level=3000;reset=0;
  repeat(10000)@(negedge clk);
  check(pcm==0,"reset reacquires a different input bias without a DC recording");
+ boost=2'd2;level=3256;repeat(28000)@(negedge clk);
+ check(pcm>6000 && pcm<8600,"ADC +6dB boost (>>>14) quadruples legacy level without clipping");
+ boost=2'd3;level=4095;repeat(28000)@(negedge clk);
+ check(pcm==16'sh7fff,"ADC +12dB boost (>>>13) saturates cleanly at +32767");
  $display("ALL PASS");$finish;
 end
 endmodule

@@ -457,10 +457,11 @@ ap040_tg68k_compat #(
 	.debug_exception(dbg_exception)
 );
 
-// devices also see the RESET instruction
+// devices also see the RESET instruction and software/KMS/RTC warm resets
 // registered: a global-routed net (NeXT.qsf), ~4,000 device registers
+wire bmap_soft_reset, kms_soft_reset, rtc_powerdown;
 reg  dev_reset = 1;
-always @(posedge clk) dev_reset <= reset | ~nresetout;
+always @(posedge clk) dev_reset <= reset | ~nresetout | bmap_soft_reset | kms_soft_reset | rtc_powerdown;
 
 //----------------------------------------------------------------------------
 // address decode
@@ -1118,6 +1119,7 @@ next_scr #(.CLK_HZ(CLK_HZ), .CLK_REAL_HZ(CLK_REAL_HZ)) scr
 	.softint2(softint2),
 	.scr2_0_out(scr2_0),
 	.scr2_3_out(scr2_3),
+	.rtc_powerdown(rtc_powerdown),
 	.nv_active(nv_active),
 	.nv_addr(nv_addr),
 	.nv_wdata(nv_wdata),
@@ -1275,6 +1277,7 @@ next_kms_snd #(.CLK_HZ(CLK_HZ), .CLK_REAL_HZ(CLK_REAL_HZ)) kms_snd
 	.int_keymouse(int_keymouse),
 	.int_nmi(int_nmi),
 	.int_power(int_power),
+	.soft_reset(kms_soft_reset),
 	.audio_l(kms_l),
 	.audio_r(kms_r)
 );
@@ -1582,7 +1585,8 @@ next_bmap bmap
 	.tpe_link(enet_connected),
 	.tpe_select(bmap_tpe_select),
 	.dsp_hreq_en(bmap_dsp_hreq_en),
-	.dsp_txdn_en(bmap_dsp_txdn_en)
+	.dsp_txdn_en(bmap_dsp_txdn_en),
+	.soft_reset(bmap_soft_reset)
 );
 
 // interrupt controller
