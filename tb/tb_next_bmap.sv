@@ -66,8 +66,11 @@ task rd16;
 	input [5:0] a;
 	output [15:0] v_out;
 	begin
+		// Match next_system S_IDLE/S_GAP -> S_INT 1-clock address setup
 		@(posedge clk);
-		sel <= 1; we <= 0; addr <= a; be <= 2'b11;
+		addr <= a; be <= 2'b11; we <= 0; sel <= 0;
+		@(posedge clk);
+		sel <= 1;
 		@(posedge clk);
 		v_out = rdata;
 		sel <= 0;
@@ -77,7 +80,7 @@ endtask
 initial begin
 	repeat (4) @(posedge clk);
 	reset = 0;
-	repeat (4) @(posedge clk);
+	repeat (36) @(posedge clk);
 
 	// Register D high half contains TPE_RXSEL, HEARTBEAT and TPE_ILBC.
 	rd16(6'h34, v);
@@ -103,6 +106,10 @@ initial begin
 	rd16(6'h34, v);
 	check(v[13] && !v[12],
 	      "dropping cable switches readback to disconnected");
+
+	wr16(6'h08, 16'hCAFE);
+	rd16(6'h08, v);
+	check(v == 16'hCAFE, "general BMAP register read/write via M10K");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

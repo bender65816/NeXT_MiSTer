@@ -32,69 +32,57 @@ module next_bmap
 	output reg    dsp_txdn_en
 );
 
-// Store the 16 x 32-bit (32 x 16-bit) BMAP register image in two 32x8 MLABs
-// with a 1-cycle deferred write + combinational collision bypass so Cyclone V
-// MLAB write pulses never race an asynchronous read.
-(* ramstyle = "MLAB, no_rw_check" *) reg [7:0] bmap_hi [0:31];
-(* ramstyle = "MLAB, no_rw_check" *) reg [7:0] bmap_lo [0:31];
-reg [31:0] hi_valid, lo_valid;
-reg        hi_pwe, lo_pwe;
-reg  [4:0] pwa;
-reg  [7:0] hi_pwd, lo_pwd;
+// Store the 16 x 32-bit (32 x 16-bit) BMAP register image in a single
+// byte-enabled 32x16 M10K block RAM (cpu_addr settles 1 clock before S_INT in
+// next_system, freeing 2 dedicated MLAB LABs and 87 valid/bypass FFs).
+(* ramstyle = "M10K, no_rw_check" *) reg [1:0][7:0] bmap_ram [0:31];
+reg [15:0] bmap_q;
+reg        clr_act;
+reg  [4:0] clr_idx;
 
-`ifdef VERILATOR
 integer mi;
 initial begin
-	for (mi = 0; mi < 32; mi = mi + 1) begin
-		bmap_hi[mi] = 8'd0;
-		bmap_lo[mi] = 8'd0;
-	end
+	for (mi = 0; mi < 32; mi = mi + 1) bmap_ram[mi] = 16'h0000;
 end
-`endif
 
 wire [4:0] hidx   = addr[5:1];
-wire [7:0] hi_raw = (hi_pwe && (pwa == hidx)) ? hi_pwd :
-                    (hi_valid[hidx] ? bmap_hi[hidx] : 8'h00);
-wire [7:0] lo_raw = (lo_pwe && (pwa == hidx)) ? lo_pwd :
-                    (lo_valid[hidx] ? bmap_lo[hidx] : 8'h00);
+wire [4:0] ram_a  = clr_act ? clr_idx : hidx;
+wire [7:0] hi_raw = bmap_q[15:8];
+wire [7:0] lo_raw = bmap_q[7:0];
 wire [7:0] hi_d   = (hi_raw & ~8'h30) | (tpe_link ? 8'h10 : 8'h20);
 
 assign rdata = {((hidx == 5'h1A) ? hi_d : hi_raw), lo_raw};
 
 always @(posedge clk) begin
+	if (clr_act) begin
+		bmap_ram[ram_a][1] <= 8'h00;
+		bmap_ram[ram_a][0] <= 8'h00;
+	end else if (sel & we) begin
+		if (be[1]) bmap_ram[ram_a][1] <= wdata[15:8];
+		if (be[0]) bmap_ram[ram_a][0] <= wdata[7:0];
+	end
+	bmap_q <= bmap_ram[ram_a];
+
 	if (reset) begin
-		hi_valid    <= 32'd0;
-		lo_valid    <= 32'd0;
-		hi_pwe      <= 1'b0;
-		lo_pwe      <= 1'b0;
-		pwa         <= 5'd0;
-		hi_pwd      <= 8'd0;
-		lo_pwd      <= 8'd0;
+		clr_act     <= 1'b1;
+		clr_idx     <= 5'd0;
 		tpe_select  <= 1'b0;
 		dsp_hreq_en <= 1'b0;
 		dsp_txdn_en <= 1'b0;
 	end
 	else begin
-		if (hi_pwe) begin bmap_hi[pwa] <= hi_pwd; hi_valid[pwa] <= 1'b1; end
-		if (lo_pwe) begin bmap_lo[pwa] <= lo_pwd; lo_valid[pwa] <= 1'b1; end
-		hi_pwe <= 1'b0;
-		lo_pwe <= 1'b0;
-
-		if (sel & we) begin
-			pwa    <= hidx;
-			hi_pwe <= be[1];
-			lo_pwe <= be[0];
-			hi_pwd <= wdata[15:8];
-			lo_pwd <= wdata[7:0];
-			if (be[1]) begin
-				if (hidx == 5'h06) begin
-					dsp_hreq_en <= wdata[13];
-					dsp_txdn_en <= wdata[12];
-				end
-				if (hidx == 5'h1A) begin
-					if ((wdata[15:8] & 8'h90) == 8'h90)      tpe_select <= 1'b1;
-					else if ((wdata[15:8] & 8'h90) == 8'h00) tpe_select <= 1'b0;
-				end
+		if (clr_act) begin
+			if (clr_idx == 5'd31) clr_act <= 1'b0;
+			clr_idx <= clr_idx + 5'd1;
+		end
+		else if (sel & we & be[1]) begin
+			if (hidx == 5'h06) begin
+				dsp_hreq_en <= wdata[13];
+				dsp_txdn_en <= wdata[12];
+			end
+			if (hidx == 5'h1A) begin
+				if ((wdata[15:8] & 8'h90) == 8'h90)      tpe_select <= 1'b1;
+				else if ((wdata[15:8] & 8'h90) == 8'h00) tpe_select <= 1'b0;
 			end
 		end
 	end

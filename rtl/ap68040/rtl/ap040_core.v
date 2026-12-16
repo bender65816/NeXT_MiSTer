@@ -70,6 +70,8 @@ module ap040_core
 	output     [31:0] itt1_out,
 	output     [31:0] dtt0_out,
 	output     [31:0] dtt1_out,
+	output            tc_we_out,
+	output            mmu_cfg_we_out,
 	output reg        pt_req,
 	output reg        pt_write,
 	output reg [31:0] pt_addr,
@@ -163,6 +165,8 @@ assign itt0_out = itt0;
 assign itt1_out = itt1;
 assign dtt0_out = dtt0;
 assign dtt1_out = dtt1;
+assign tc_we_out      = !nreset || (ce && (state == S_MOVEC2) && (imm[11:0] == 12'h003));
+assign mmu_cfg_we_out = tc_we_out || (ce && (state == S_MOVEC2) && (imm[11:2] == 10'h001));
 assign pt_fc    = dfc;
 assign pf_fc    = dfc;
 
@@ -583,6 +587,7 @@ localparam S_FSAVE_B   = 8'd186;
 localparam S_FSAVE_BD  = 8'd187;
 localparam S_FREST_B   = 8'd188;
 localparam S_FREST_BD  = 8'd189;
+localparam S_FREST_C   = 8'd200;
 // Exception format is encoded in the registered entry state.  Loading
 // exc_fmt from these shallow state decodes removes the old direct path from
 // the instruction decoder into the exception-frame format register.
@@ -849,7 +854,7 @@ reg  [2:0] m16_form;
 reg  [2:0] m16_dst_rn;
 reg [31:0] m16_src, m16_dst, m16_an;
 reg  [1:0] m16_idx;
-reg [31:0] m16buf [0:3];
+(* ramstyle = "M10K, no_rw_check" *) reg [31:0] m16buf [0:3];
 reg        m16_rd_done;
 
 reg  [7:0] rst_cnt;
@@ -1133,11 +1138,13 @@ reg         fpu_rst;
 reg         fpu_fsave_ack;
 reg         fpu_frestore_idle;
 reg         fpu_frestore_unimp;
-reg  [15:0] fp_restore_cmd1, fp_restore_cmd3;
-reg   [2:0] fp_restore_stag, fp_restore_dtag, fp_restore_flags;
-reg  [95:0] fp_restore_fpt, fp_restore_et;
-reg   [7:0] fp_restore_cusavepc;
-reg         fp_restore_et15, fp_restore_fpt15;
+(* ramstyle = "M10K, no_rw_check" *) reg [31:0] fp_frame_ram [0:31];
+reg  [31:0] fp_frame_q;
+reg         fp_frame_we;
+reg   [4:0] fp_frame_wa;
+reg  [31:0] fp_frame_wd;
+reg         fp_c_v;
+reg   [4:0] fp_c_slot;
 reg   [1:0] fp_cnt;               // long transfers remaining
 reg   [3:0] fp_nb;                // operand bytes
 reg         fp_st;                // 1: store direction
@@ -1170,12 +1177,13 @@ wire        fpu_frestore_resume;
 wire  [2:0] fpu_fstate_grs;
 wire        fpu_fstate_wbte15;
 reg         fpu_pendcap;
-reg   [2:0] fp_restore_grs;
-reg         fp_restore_wbte15;
-reg  [95:0] fp_restore_wbt;
-reg  [31:0] fp_restore_fpiar;
 reg         fp_restore_busy;
 reg   [4:0] fpb_n;
+wire        fpu_frestore_slot_we = (state == S_FREST_C) && fp_c_v;
+always @(posedge clk) begin
+	if (ce && fp_frame_we) fp_frame_ram[fp_frame_wa] <= fp_frame_wd;
+	if (ce) fp_frame_q <= fp_frame_ram[fpb_n];
+end
 wire        fpu_fstate_busy;
 wire [95:0] fpu_fstate_wbt;
 wire [31:0] fpu_fstate_fpiar_c;
@@ -1214,20 +1222,15 @@ generate if (AP040_HAS_FPU) begin : g_fpu
 		.pend_capture(fpu_pendcap), .cur_vec(fpu_cur_vec),
 		.frestore_e1_pend(fpu_frestore_e1_pend),
 		.frestore_resume(fpu_frestore_resume),
-		.frestore_cusavepc(fp_restore_cusavepc),
-		.frestore_et15(fp_restore_et15), .frestore_fpt15(fp_restore_fpt15),
 		.fstate_grs(fpu_fstate_grs), .fstate_wbte15(fpu_fstate_wbte15),
-		.frestore_grs(fp_restore_grs), .frestore_wbte15(fp_restore_wbte15),
 		.fstate_busy(fpu_fstate_busy), .fstate_wbt(fpu_fstate_wbt),
 		.fstate_fpiar_c(fpu_fstate_fpiar_c),
-		.frestore_wbt(fp_restore_wbt), .frestore_fpiar(fp_restore_fpiar),
 		.frestore_busy(fp_restore_busy),
+		.frestore_slot_we(fpu_frestore_slot_we),
+		.frestore_slot(fp_c_slot),
+		.frestore_wdata(fp_frame_q),
 		.fsave_ack(fpu_fsave_ack), .frestore_idle(fpu_frestore_idle),
 		.frestore_unimp(fpu_frestore_unimp),
-		.frestore_cmd1(fp_restore_cmd1), .frestore_cmd3(fp_restore_cmd3),
-		.frestore_stag(fp_restore_stag), .frestore_dtag(fp_restore_dtag),
-		.frestore_flags(fp_restore_flags),
-		.frestore_fpt(fp_restore_fpt), .frestore_et(fp_restore_et),
 		.fp_reset(fpu_rst)
 	);
 end else begin : g_nofpu
@@ -4455,6 +4458,9 @@ always @(posedge clk) begin
 	brf_seed_n  = 4'd0;
 	brf_seed_req = 0;
 	brf_seed_a  = 4'd0;
+	fp_frame_we = 0;
+	fp_frame_wa = 5'd0;
+	fp_frame_wd = 32'd0;
 
 	if (!nreset) begin
 		state <= S_START;
@@ -4486,18 +4492,12 @@ always @(posedge clk) begin
 		fpu_req <= 0; fpu_class <= 0; fpu_opm <= 0; fpu_fmt <= 0;
 		fpu_srcr <= 0; fpu_dstr <= 0; fpb <= 0;
 		fpu_bg <= 0; fpu_pend_exc <= 0; fpu_pend_vec <= 0;
-		fpu_pendcap <= 0; fp_restore_grs <= 0; fp_restore_wbte15 <= 0;
-		fp_restore_wbt <= 0; fp_restore_fpiar <= 0; fp_restore_busy <= 0;
-		fpb_n <= 0;
+		fpu_pendcap <= 0; fp_restore_busy <= 0;
+		fpb_n <= 0; fp_c_v <= 0; fp_c_slot <= 0;
 		fpu_crsel <= 0; fpu_crwe <= 0; fpu_crwd <= 0; fpu_iawe <= 0;
 		fpu_bsun <= 0;
 		fpu_fmsel <= 0; fpu_fmwe <= 0; fpu_fmwd <= 0; fpu_rst <= 0;
 		fpu_fsave_ack <= 0; fpu_frestore_idle <= 0; fpu_frestore_unimp <= 0;
-		fp_restore_cmd1 <= 0; fp_restore_cmd3 <= 0;
-		fp_restore_stag <= 0; fp_restore_dtag <= 0; fp_restore_flags <= 0;
-		fp_restore_fpt <= 0; fp_restore_et <= 0;
-		fp_restore_cusavepc <= 0;
-		fp_restore_et15 <= 0; fp_restore_fpt15 <= 0;
 		fp_cnt <= 0; fp_nb <= 0; fp_st <= 0; fp_list <= 0; fp_mode <= 0;
 		fp_st_epend <= 0; fp_st_evec <= 0;
 		fp_rev <= 0; fp_lsb <= 0;
@@ -6634,7 +6634,11 @@ always @(posedge clk) begin
 				else if (m_val == FPU_UNIMP_HEADER) begin
 					fp_restore_busy <= 0;
 					// $40 has no CMDREG3B; do not inherit it from a prior BUSY.
-					if (FPU_REV40) fp_restore_cmd3 <= 0;
+					if (FPU_REV40) begin
+						fp_frame_we = 1'b1;
+						fp_frame_wa = 5'd13;
+						fp_frame_wd = 32'd0;
+					end
 					fp_n <= 4'd1;
 					mrd(ea_addr + 32'd4, `AP040_SZ_L, S_FREST_U);
 				end
@@ -6647,27 +6651,14 @@ always @(posedge clk) begin
 			end
 
 			S_FREST_U: begin
-				case (FPU_REV40 ? fp_n + 4'd2 : fp_n)
-					4'd1: fp_restore_cmd3 <= m_val[31:16];
-					4'd3: begin
-					fp_restore_stag <= m_val[31:29];
-					fp_restore_grs  <= m_val[25:23];
+				fp_frame_we = 1'b1;
+				fp_frame_wa = {1'b0, fp_n} + (FPU_REV40 ? 5'd14 : 5'd12);
+				fp_frame_wd = m_val;
+				if (fp_n == FPU_UNIMP_LAST) begin
+					fpb_n  <= 5'd13;
+					fp_c_v <= 1'b0;
+					state  <= S_FREST_C;
 				end
-					4'd4: fp_restore_cmd1 <= m_val[31:16];
-					4'd5: begin
-					fp_restore_dtag   <= m_val[31:29];
-					fp_restore_wbte15 <= m_val[20];
-				end
-					4'd6: fp_restore_flags <= {m_val[26], m_val[25], m_val[20]};
-					4'd7: fp_restore_fpt[95:64] <= m_val;
-					4'd8: fp_restore_fpt[63:32] <= m_val;
-					4'd9: fp_restore_fpt[31:0] <= m_val;
-					4'd10: fp_restore_et[95:64] <= m_val;
-					4'd11: fp_restore_et[63:32] <= m_val;
-					4'd12: fp_restore_et[31:0] <= m_val;
-					default: ; // reserved longword at offset $08
-				endcase
-				if (fp_n == FPU_UNIMP_LAST) state <= S_FREST_UD;
 				else begin
 					fp_n <= fp_n + 4'd1;
 					mrd(ea_addr + ({28'd0, fp_n} << 2) + 32'd4,
@@ -6676,38 +6667,32 @@ always @(posedge clk) begin
 			end
 
 			S_FREST_B: begin
-				case (fpb_n)
-					5'd2:  fp_restore_cusavepc <= m_val[31:24];
-					5'd6:  fp_restore_wbt[95:64] <= m_val;
-					5'd7:  fp_restore_wbt[63:32] <= m_val;
-					5'd8:  fp_restore_wbt[31:0]  <= m_val;
-					5'd10: fp_restore_fpiar <= m_val;
-					5'd13: fp_restore_cmd3 <= m_val[31:16];
-					5'd15: begin
-						fp_restore_stag <= m_val[31:29];
-						fp_restore_et15 <= m_val[28];
-						fp_restore_grs  <= m_val[25:23];
-					end
-					5'd16: fp_restore_cmd1 <= m_val[31:16];
-					5'd17: begin
-						fp_restore_dtag   <= m_val[31:29];
-						fp_restore_fpt15  <= m_val[28];
-						fp_restore_wbte15 <= m_val[20];
-					end
-					5'd18: fp_restore_flags <= {m_val[26], m_val[25], m_val[20]};
-					5'd19: fp_restore_fpt[95:64] <= m_val;
-					5'd20: fp_restore_fpt[63:32] <= m_val;
-					5'd21: fp_restore_fpt[31:0]  <= m_val;
-					5'd22: fp_restore_et[95:64]  <= m_val;
-					5'd23: fp_restore_et[63:32]  <= m_val;
-					5'd24: fp_restore_et[31:0]   <= m_val;
-					default: ;
-				endcase
-				if (fpb_n == 5'd24) state <= S_FREST_BD;
+				fp_frame_we = 1'b1;
+				fp_frame_wa = fpb_n;
+				fp_frame_wd = m_val;
+				if (fpb_n == 5'd24) begin
+					fpb_n  <= 5'd2;
+					fp_c_v <= 1'b0;
+					state  <= S_FREST_C;
+				end
 				else begin
 					fpb_n <= fpb_n + 5'd1;
 					mrd(ea_addr + ({27'd0, fpb_n} << 2) + 32'd4,
 					    `AP040_SZ_L, S_FREST_B);
+				end
+			end
+
+			S_FREST_C: begin
+				if (!fp_c_v) begin
+					fp_c_v    <= 1'b1;
+					fp_c_slot <= fpb_n;
+					fpb_n     <= fpb_n + 5'd1;
+				end else if (fp_c_slot == 5'd24) begin
+					fp_c_v <= 1'b0;
+					state  <= fp_restore_busy ? S_FREST_BD : S_FREST_UD;
+				end else begin
+					fp_c_slot <= fpb_n;
+					if (fpb_n != 5'd24) fpb_n <= fpb_n + 5'd1;
 				end
 			end
 

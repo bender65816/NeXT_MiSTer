@@ -102,28 +102,21 @@ module ap040_fpu
 	output      [7:0] cur_vec,
 	output            frestore_e1_pend,
 	// FPSP requests execution of the normalized BUSY command with CU_SAVEPC=fe.
-	input       [7:0] frestore_cusavepc,
-	input             frestore_et15, frestore_fpt15,
 	output            frestore_resume,
 	output reg  [2:0] fstate_grs,
 	output reg        fstate_wbte15,
 	output reg        fstate_busy,      // the pending frame is $41/$60 BUSY
 	output reg [95:0] fstate_wbt,       // WBTEMP: the internal intermediate
 	output reg [31:0] fstate_fpiar_c,   // FPIARCU
-	input      [95:0] frestore_wbt,
-	input      [31:0] frestore_fpiar,
 	input             frestore_busy,
-	input      [15:0] frestore_cmd1,
-	input      [15:0] frestore_cmd3,
-	input       [2:0] frestore_stag,
-	input       [2:0] frestore_dtag,
-	input       [2:0] frestore_flags,
-	input      [95:0] frestore_fpt,
-	input      [95:0] frestore_et,
-	input       [2:0] frestore_grs,
-	input             frestore_wbte15,
+	input             frestore_slot_we,
+	input       [4:0] frestore_slot,
+	input      [31:0] frestore_wdata,
 	input             fp_reset     // FRESTORE of a NULL frame
 );
+
+reg [7:0] fr_cusavepc;
+reg       fr_et15, fr_fpt15;
 
 //---------------------------------------------------------------------------
 // architectural state
@@ -502,11 +495,11 @@ function arith5;
 	end
 endfunction
 
-wire [6:0] fr_cmd_op = (frestore_cmd1[6:0] == 7'h05) ? 7'h04
-                                                     : frestore_cmd1[6:0];
-assign frestore_resume = frestore_busy && frestore_cusavepc == 8'hfe &&
-                         (frestore_cmd1[15:13] == 3'd0 ||
-                          frestore_cmd1[15:13] == 3'd2) && op_in_hw(fr_cmd_op);
+wire [6:0] fr_cmd_op = (fstate_cmd1[6:0] == 7'h05) ? 7'h04
+                                                   : fstate_cmd1[6:0];
+assign frestore_resume = fstate_busy && fr_cusavepc == 8'hfe &&
+                         (fstate_cmd1[15:13] == 3'd0 ||
+                          fstate_cmd1[15:13] == 3'd2) && op_in_hw(fr_cmd_op);
 
 // FPSP get_op (mk_norm/fix_stag) and bugfix set ETE15/FPTE15 for normal
 // operands whose exponent is below $4000 too: e.g. 0.1 has e=$3ffb,
@@ -516,8 +509,8 @@ assign frestore_resume = frestore_busy && frestore_cusavepc == 8'hfe &&
 // counts above 63 produce signed zero. WinUAE's unconditional esign test
 // also loses ordinary FPSP operands; do not reproduce that behavior here.
 // Reuse F_SHR for both operands instead of adding two 64-bit barrel shifters.
-wire restore_et_negative = frestore_et15 && frestore_et[94];
-wire restore_fpt_negative = frestore_fpt15 && frestore_fpt[94];
+wire restore_et_negative = fr_et15 && fstate_et[94];
+wire restore_fpt_negative = fr_fpt15 && fstate_fpt[94];
 function [6:0] restore_shift;
 	input esign;
 	input [14:0] e;
@@ -526,7 +519,7 @@ function [6:0] restore_shift;
 		                (e < 15'h7fc1) ? 7'd64 : (7'd0 - e[6:0]);
 	end
 endfunction
-assign frestore_e1_pend = (frestore_flags[2] || frestore_flags[1]) &&
+assign frestore_e1_pend = (fstate_flags[2] || fstate_flags[1]) &&
                           op_in_hw(fr_cmd_op) &&
                           (|(fpsr[15:8] & fpcr[15:8]));
 
@@ -642,6 +635,7 @@ always @(posedge clk) begin
 		fstate_fpt <= 0; fstate_et <= 0;
 		fstate_e1 <= 0; fstate_grs <= 0; fstate_wbte15 <= 0;
 		fstate_busy <= 0; fstate_wbt <= 0; fstate_fpiar_c <= 0;
+		fr_cusavepc <= 0; fr_et15 <= 0; fr_fpt15 <= 0;
 		sh_cmd <= 0; sh_src <= 0; sh_stag <= 0;
 		sh_dst <= 0; sh_dtag <= 0;
 		wb_s <= 0; wb_e <= 0; wb_m <= 0; wb_grs <= 0;
@@ -758,46 +752,42 @@ always @(posedge clk) begin
 			fstate_unimp <= 0;
 			fstate_resig <= 0;
 		end
+		if (frestore_slot_we) begin
+			fstate_busy <= frestore_busy;
+			case (frestore_slot)
+				5'd2:  fr_cusavepc       <= frestore_busy ? frestore_wdata[31:24] : 8'd0;
+				5'd6:  fstate_wbt[95:64] <= frestore_wdata;
+				5'd7:  fstate_wbt[63:32] <= frestore_wdata;
+				5'd8:  fstate_wbt[31:0]  <= frestore_wdata;
+				5'd10: fstate_fpiar_c    <= frestore_wdata;
+				5'd13: fstate_cmd3       <= frestore_wdata[31:16];
+				5'd15: begin
+					if (!frestore_busy) fr_cusavepc <= 8'd0;
+					fstate_stag <= frestore_wdata[31:29];
+					fr_et15     <= frestore_busy && frestore_wdata[28];
+					fstate_grs  <= frestore_wdata[25:23];
+				end
+				5'd16: fstate_cmd1 <= frestore_wdata[31:16];
+				5'd17: begin
+					fstate_dtag   <= frestore_wdata[31:29];
+					fr_fpt15      <= frestore_busy && frestore_wdata[28];
+					fstate_wbte15 <= frestore_wdata[20];
+				end
+				5'd18: fstate_flags      <= {frestore_wdata[26], frestore_wdata[25], frestore_wdata[20]};
+				5'd19: fstate_fpt[95:64] <= frestore_wdata;
+				5'd20: fstate_fpt[63:32] <= frestore_wdata;
+				5'd21: fstate_fpt[31:0]  <= frestore_wdata;
+				5'd22: fstate_et[95:64]  <= frestore_wdata;
+				5'd23: fstate_et[63:32]  <= frestore_wdata;
+				5'd24: fstate_et[31:0]   <= frestore_wdata;
+				default: ;
+			endcase
+		end
 		if (frestore_unimp) begin
 			fpu_used <= 1;
 			fstate_unimp <= 1;
-			// A restored frame must NOT re-signal the unimplemented trap.
-			// This used to set fstate_resig, on the reading that FRESTORE
-			// is how the FPSP asks to be re-entered.  It is not, and the
-			// cost was severe: any handler that FSAVEs and FRESTOREs an
-			// UNIMP frame -- which is what a debugger or a partial FPSP
-			// does -- made the NEXT FP instruction take Line-F, even a
-			// hardware opcode the FPU executes directly.  Seen on
-			// hardware as $202C on FMUL.L immediately after an
-			// FTWOTOX.X trap, and reproduced in t_fpu 197.
-			//
-			// WinUAE is unambiguous: fpu_exp_state is written by the
-			// exception and read only by FSAVE/FRESTORE, never at
-			// dispatch.  What FRESTORE can re-arm is fp_exp_pend, and
-			// that holds an ARITHMETIC vector (50 DZ, 51 UNFL, 52 OPERR,
-			// 53 OVFL, 54 SNAN) delivered as itself -- never vector 11.
-			// AP040 already models that separately through fstate_e1 and
-			// frestore_e1_pend below, so nothing is lost here.
 			fstate_resig <= 0;
-			fstate_cmd1 <= frestore_cmd1;
-			fstate_cmd3 <= frestore_cmd3;
-			fstate_stag <= frestore_stag;
-			fstate_dtag <= frestore_dtag;
-			fstate_flags <= frestore_flags;
-			fstate_fpt <= frestore_fpt;
-			fstate_et <= frestore_et;
-			fstate_grs <= frestore_grs;
-			fstate_wbte15 <= frestore_wbte15;
-			fstate_busy <= frestore_busy;
-			fstate_wbt <= frestore_wbt;
-			fstate_fpiar_c <= frestore_fpiar;
-			// an E1 frame whose command the hardware implements is a
-			// deferred ARITHMETIC exception, not an unimplemented
-			// instruction: the core re-arms the pend (frestore_e1_pend)
-			// and delivery happens at the next dispatch; if the enables
-			// were cleared before the restore, the state simply executes
-			// through (see the F_IDLE dispatch gate)
-			fstate_e1 <= (frestore_flags[2] || frestore_flags[1]) &&
+			fstate_e1 <= (fstate_flags[2] || fstate_flags[1]) &&
 			             op_in_hw(fr_cmd_op);
 		end
 
@@ -816,15 +806,15 @@ always @(posedge clk) begin
 				r_ae7 <= fpsr[7];
 				r_op <= fr_cmd_op;
 				r_fmt <= 3'd2; // already converted to extended, even opclass 0
-				r_dst <= frestore_cmd1[9:7];
-				sh_cmd <= frestore_cmd1;
-				{a_s, a_e, a_m, a_t} <= unpack_x(frestore_et[95],
-				    restore_et_negative ? 15'd0 : frestore_et[94:80], frestore_et[63:0]);
-				{b_s, b_e, b_m, b_t} <= unpack_x(frestore_fpt[95],
-				    restore_fpt_negative ? 15'd0 : frestore_fpt[94:80], frestore_fpt[63:0]);
-				sh_v <= {frestore_et[63:0], 3'd0};
-				sh_cnt <= restore_shift(frestore_et15, frestore_et[94:80]);
-				loop_n <= restore_shift(frestore_fpt15, frestore_fpt[94:80]);
+				r_dst <= fstate_cmd1[9:7];
+				sh_cmd <= fstate_cmd1;
+				{a_s, a_e, a_m, a_t} <= unpack_x(fstate_et[95],
+				    restore_et_negative ? 15'd0 : fstate_et[94:80], fstate_et[63:0]);
+				{b_s, b_e, b_m, b_t} <= unpack_x(fstate_fpt[95],
+				    restore_fpt_negative ? 15'd0 : fstate_fpt[94:80], fstate_fpt[63:0]);
+				sh_v <= {fstate_et[63:0], 3'd0};
+				sh_cnt <= restore_shift(fr_et15, fstate_et[94:80]);
+				loop_n <= restore_shift(fr_fpt15, fstate_fpt[94:80]);
 				sh_ret <= F_RESTORE_A;
 				fst <= F_SHR;
 			end

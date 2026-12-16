@@ -86,6 +86,8 @@ wire active = (vcnt < V_ACT) && (hcnt < H_ACT);
 wire [1:0] px = sr[15:14];
 assign gray = {4{~px}};
 
+(* multstyle = "dsp" *) wire [17:0] v3_row = v3 * PITCH_W;
+
 always @(posedge clk) begin
 	if (hcnt == H_TOTAL-1) begin
 		hcnt <= 0;
@@ -93,7 +95,7 @@ always @(posedge clk) begin
 	end
 	else hcnt <= hcnt + 11'd1;
 
-	if (addr_now) vram_addr <= v3 * PITCH_W + {6'd0, h3[10:3]};
+	if (addr_now) vram_addr <= v3_row + {6'd0, h3[10:3]};
 
 	if (load_now)     sr <= vram_q;
 	else if (active)  sr <= {sr[13:0], 2'b00};
