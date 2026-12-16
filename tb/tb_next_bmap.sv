@@ -22,6 +22,9 @@ reg [15:0] wdata = 0;
 reg tpe_link = 0;
 wire [15:0] rdata;
 wire tpe_select;
+wire soft_reset;
+reg  saw_soft_reset = 0;
+always @(posedge clk) if (soft_reset) saw_soft_reset <= 1'b1;
 
 next_bmap dut
 (
@@ -36,7 +39,8 @@ next_bmap dut
 	.tpe_link(tpe_link),
 	.tpe_select(tpe_select),
 	.dsp_hreq_en(),
-	.dsp_txdn_en()
+	.dsp_txdn_en(),
+	.soft_reset(soft_reset)
 );
 
 integer errors = 0;
@@ -110,6 +114,24 @@ initial begin
 	wr16(6'h08, 16'hCAFE);
 	rd16(6'h08, v);
 	check(v == 16'hCAFE, "general BMAP register read/write via M10K");
+
+	// BMAP_RCNTL (0x04) resets to 0x4000_0000 (BMAP_LO), and driving bit 30
+	// low via BMAP_DDIR (0x30) / BMAP_DRW (0x34) pulses soft_reset
+	rd16(6'h04, v);
+	check(v == 16'h4000, "BMAP_RCNTL (0x04) resets to 0x40000000 (BMAP_LO)");
+	saw_soft_reset = 0;
+	wr16(6'h34, 16'h4000); // DRW[30]=1 (inactive high) before enabling DDIR[30]
+	wr16(6'h30, 16'h4000); // DDIR[30]=1 while DRW[30]=1 does not reset
+	repeat (2) @(posedge clk);
+	check(!saw_soft_reset, "enabling DDIR[30] with DRW[30]=1 does not falsely reset");
+	wr16(6'h34, 16'h0000); // pulling DRW[30] low while DDIR[30]=1 resets
+	repeat (2) @(posedge clk);
+	check(saw_soft_reset && !soft_reset, "pulling DRW[30] low with DDIR[30]=1 emits soft_reset");
+	wr16(6'h30, 16'h0000);
+	saw_soft_reset = 0;
+	wr16(6'h30, 16'h4000); // enabling DDIR[30] with DRW[30]=0 emits soft_reset (bmap.c)
+	repeat (2) @(posedge clk);
+	check(saw_soft_reset && !soft_reset, "BMAP_DDIR[30] with DRW[30]=0 emits one-shot soft_reset");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

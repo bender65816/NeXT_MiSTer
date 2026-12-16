@@ -48,7 +48,7 @@ next_kms_snd #(.CLK_HZ(1000000)) dut
 		.m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_be(m_be),
 		.m_din(m_din), .m_dout(m_dout), .m_ack(m_ack), .m_err(m_err),
 	.int_snd_ovrun(int_snd_ovrun), .int_snd_out_dma(int_snd_out_dma),
-	.int_keymouse(), .int_nmi(), .int_power(),
+	.int_keymouse(), .int_nmi(), .int_power(), .soft_reset(),
 	.sndin_active(), .sndin_clear(), .sndin_request(1'b0), .sndin_overrun(1'b0),
 	.audio_l(audio_l), .audio_r(audio_r)
 );
@@ -212,6 +212,18 @@ initial begin
 		      "sound DMA invalid high address reports BUSEXC without 24-bit wrap");
 		check(l[28] && l[27] && !l[24],
 		      "sound CSR: BUSEXC and COMPLETE set, ENABLE clear");
+
+		// 0xC7 (KMSCMD_ASNDOUT) direct stereo sample playback + KMS_ENABLE 1->0 reset
+		csr_cmd(8'h10); // DMA_RESET (no DMA armed)
+		kms_wr8(4'h2, 8'h02); // KMS_ENABLE = 1
+		kms_cmd(8'h0F, 32'h0); // enable sound out
+		repeat (6) kms_cmd(8'hC7, 32'h2345_6789);
+		repeat (16) @(posedge clk);
+		check(audio_l == 16'sh2345 && audio_r == 16'sh6789,
+		      "KMS 0xC7 (KMSCMD_ASNDOUT) streams direct stereo sample to audio_l/r");
+		kms_wr8(4'h2, 8'h00); // KMS_ENABLE 1 -> 0 resets KMS
+		repeat (4) @(posedge clk);
+		check(!dut.sndout_active, "KMS_ENABLE 1->0 transition resets KMS sound output");
 
 		if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

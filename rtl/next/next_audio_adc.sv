@@ -14,6 +14,7 @@ module next_audio_adc #(
 )(
 	input                    clk,
 	input                    reset,
+	input              [1:0] boost = 2'd0,
 	inout              [3:0] ADC_BUS,
 	output reg signed [15:0] audio_in
 );
@@ -100,11 +101,16 @@ initial begin
 	// END GENERATED FIR COEFFICIENTS
 end
 
-function automatic signed [15:0] pcm_clip(input signed [39:0] value);
+function automatic signed [15:0] pcm_clip(input signed [39:0] value, input [1:0] gain_sel);
 	reg signed [40:0] rounded;
 	begin
-		// Q19 filter gain and x8 PCM scaling: shift 16, round half away from 0, saturate.
-		rounded = ($signed({value[39], value}) + (value[39] ? 41'sd32767 : 41'sd32768)) >>> 16;
+		// Q19 filter gain: shift 16 (legacy -6 dBFS), 15 (0 dBFS), 14 (+6 dB), 13 (+12 dB)
+		case (gain_sel)
+			2'd0: rounded = ($signed({value[39], value}) + (value[39] ? 41'sd32767 : 41'sd32768)) >>> 16;
+			2'd1: rounded = ($signed({value[39], value}) + (value[39] ? 41'sd16383 : 41'sd16384)) >>> 15;
+			2'd2: rounded = ($signed({value[39], value}) + (value[39] ? 41'sd8191  : 41'sd8192))  >>> 14;
+			2'd3: rounded = ($signed({value[39], value}) + (value[39] ? 41'sd4095  : 41'sd4096))  >>> 13;
+		endcase
 		if (rounded > 41'sd32767) pcm_clip = 16'sh7fff;
 		else if (rounded < -41'sd32768) pcm_clip = 16'sh8000;
 		else pcm_clip = rounded[15:0];
@@ -147,7 +153,7 @@ always @(posedge clk) begin
 		if (product_valid) begin
 			acc_clear <= 1'b0;
 			if (product_last) begin
-				audio_in    <= pcm_clip(sum);
+				audio_in    <= pcm_clip(sum, boost);
 				audio_valid <= 1'b1;
 			end
 		end

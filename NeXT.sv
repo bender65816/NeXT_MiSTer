@@ -78,7 +78,7 @@ localparam CONF_STR = {
 	"O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"O[54:52],Network,Off,eth0,eth1,macvlan,tap0;",
 	"O[58],Ethernet cable,Connected,Disconnected;",
-	"O[59],Audio input,Silence,ADC;",
+	"O[65:64],Audio input,Silence,ADC 0dB,ADC +6dB,ADC +12dB;",
 	"O[62],Serial UART,Port A,Port B;",
 	"O[57:55],Boot device,Auto,Disk,Floppy,Network,ROM Default,Optical,CD-ROM probe;",
 	"O[60],Boot display,Graphical,Verbose;",
@@ -299,7 +299,8 @@ assign adc_audio_in = 16'sd0;
 localparam SND_IN_EN = 1;
 next_audio_adc #(.CLK_REAL_HZ(28000000)) adc_input
 (
-	.clk(clk_sys), .reset(reset), .ADC_BUS(ADC_BUS), .audio_in(adc_audio_in)
+	.clk(clk_sys), .reset(reset), .boost(status[65:64]),
+	.ADC_BUS(ADC_BUS), .audio_in(adc_audio_in)
 );
 `endif
 
@@ -438,7 +439,7 @@ next_system #(
 	.ram_line_data(ram_line_data),
 
 	.led(led),
-	.audio_in(status[59] ? adc_audio_in : 16'sd0),
+	.audio_in((|status[65:64]) ? adc_audio_in : 16'sd0),
 	.audio_l(audio_l),
 	.audio_r(audio_r),
 

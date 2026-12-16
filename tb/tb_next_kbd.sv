@@ -49,9 +49,13 @@ next_kms_snd #(.CLK_HZ(1000000)) dut
 	.int_keymouse(int_keymouse),
 	.int_nmi(int_nmi),
 	.int_power(int_power),
+	.soft_reset(soft_reset),
 	.sndin_active(), .sndin_clear(), .sndin_request(1'b0), .sndin_overrun(1'b0),
 	.audio_l(), .audio_r()
 );
+wire soft_reset;
+reg  saw_soft_reset = 0;
+always @(posedge clk) if (soft_reset) saw_soft_reset <= 1'b1;
 
 task kms_wr8;
 	input [3:0] a;
@@ -396,6 +400,49 @@ initial begin
 	key(0, 0, 8'h0E); rd_km_data(d);
 	key(0, 0, 8'h11); rd_km_data(d);
 	swap_cmd_alt = 0;
+
+	// 7th poll slot (km_dev_msk[7:4]), 0xC5 version/poll/reset, PS/2 mouse overflow clamp,
+	// and Left Command + Left Alt + Keypad * magic warm-reset chord
+	kms_cmd(8'hC6, 32'hFFFFFF00); // keyboard in 7th poll slot [7:4] = 0
+	key(1, 0, 8'h1C); rd_km_data(d);
+	check(d == 32'h1000_8039, "7th poll slot km_dev_msk[7:4] enables keyboard polling");
+	key(0, 0, 8'h1C); rd_km_data(d);
+
+	kms_cmd(8'hC5, 32'hF0000000); // read kbd 0 version
+	rd_km_data(d);
+	check(d == 32'h2000_0101, "0xC5 version read on kbd 0 returns 0x20000101");
+	kms_cmd(8'hC5, 32'hF1000000); // read mouse 0 version
+	rd_km_data(d);
+	check(d == 32'h2000_0102, "0xC5 version read on mouse 0 returns 0x20000102");
+	kms_cmd(8'hC5, 32'hF4000000); // probe unoccupied device 4 -> 0x70000000
+	rd_km_data(d);
+	check(d == 32'h7000_0000, "0xC5 probe of unoccupied device returns 0x70000000");
+
+	// PS/2 mouse overflow bit [6] clamps wrapped X delta to +63 (0x41)
+	kms_cmd(8'hC6, 32'h01FFFFF2);
+	@(posedge clk);
+	ps2m <= {~ps2m[24], 8'd0, 8'd2, 8'b0100_0000}; // X overflow=1, Xsign=0, wrapped dx=2
+	repeat (4) @(posedge clk);
+	rd_km_data(d);
+	check(d[7:1] == 7'h41, "PS/2 mouse X-overflow bit clamps wrapped byte to +63 (0x41)");
+
+	// Left Command (ext 0x1F -> 0x08) + Left Alt (0x11 -> 0x20) + Keypad * (0x7C -> 0x25)
+	saw_soft_reset = 0;
+	key(1, 1, 8'h1F); rd_km_data(d);
+	key(1, 0, 8'h11); rd_km_data(d);
+	key(1, 0, 8'h7C);
+	repeat (2) @(posedge clk);
+	check(saw_soft_reset && !int_keymouse,
+	      "Left Cmd + Left Alt + Keypad * triggers soft_reset without KBD_INT");
+	key(0, 0, 8'h7C); rd_km_data(d);
+	key(0, 0, 8'h11); rd_km_data(d);
+	key(0, 1, 8'h1F); rd_km_data(d);
+
+	// 0xC5 KM_CMD_RESET (0x0F) clears km_address & km_dev_msk
+	kms_cmd(8'hC5, 32'hEF040000); rd_km_data(d);
+	kms_cmd(8'hC5, 32'h0F000000); rd_km_data(d);
+	check(d == 32'h7000_0000 && dut.km_address == 4'd0 && dut.km_dev_msk == 32'd0,
+	      "0xC5 KM_CMD_RESET (0x0F) resets km_address and km_dev_msk");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

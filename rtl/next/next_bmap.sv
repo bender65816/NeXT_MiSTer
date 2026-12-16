@@ -29,7 +29,10 @@ module next_bmap
 
 	// BMAP_BURWREN (reg 3) bits 29 and 28: DSP HREQ and TXD interrupt enables
 	output reg    dsp_hreq_en,
-	output reg    dsp_txdn_en
+	output reg    dsp_txdn_en,
+
+	// BMAP_DDIR (reg 0xC, 0x30) bit 30: BMAP_RESET warm reboot pulse
+	output reg    soft_reset
 );
 
 // Store the 16 x 32-bit (32 x 16-bit) BMAP register image in a single
@@ -39,10 +42,13 @@ module next_bmap
 reg [15:0] bmap_q;
 reg        clr_act;
 reg  [4:0] clr_idx;
+reg        ddir_30;
+reg        drw_30;
 
 integer mi;
 initial begin
-	for (mi = 0; mi < 32; mi = mi + 1) bmap_ram[mi] = 16'h0000;
+	for (mi = 0; mi < 32; mi = mi + 1)
+		bmap_ram[mi] = (mi == 2) ? 16'h4000 : 16'h0000;
 end
 
 wire [4:0] hidx   = addr[5:1];
@@ -54,8 +60,9 @@ wire [7:0] hi_d   = (hi_raw & ~8'h30) | (tpe_link ? 8'h10 : 8'h20);
 assign rdata = {((hidx == 5'h1A) ? hi_d : hi_raw), lo_raw};
 
 always @(posedge clk) begin
+	soft_reset <= 1'b0;
 	if (clr_act) begin
-		bmap_ram[ram_a][1] <= 8'h00;
+		bmap_ram[ram_a][1] <= (ram_a == 5'h02) ? 8'h40 : 8'h00; // BMAP_RCNTL resets to BMAP_LO (0x40000000)
 		bmap_ram[ram_a][0] <= 8'h00;
 	end else if (sel & we) begin
 		if (be[1]) bmap_ram[ram_a][1] <= wdata[15:8];
@@ -69,6 +76,8 @@ always @(posedge clk) begin
 		tpe_select  <= 1'b0;
 		dsp_hreq_en <= 1'b0;
 		dsp_txdn_en <= 1'b0;
+		ddir_30     <= 1'b0;
+		drw_30      <= 1'b0;
 	end
 	else begin
 		if (clr_act) begin
@@ -80,7 +89,13 @@ always @(posedge clk) begin
 				dsp_hreq_en <= wdata[13];
 				dsp_txdn_en <= wdata[12];
 			end
+			if (hidx == 5'h18) begin
+				ddir_30 <= wdata[14];
+				if (wdata[14] && !drw_30) soft_reset <= 1'b1;
+			end
 			if (hidx == 5'h1A) begin
+				drw_30 <= wdata[14];
+				if (ddir_30 && drw_30 && !wdata[14]) soft_reset <= 1'b1;
 				if ((wdata[15:8] & 8'h90) == 8'h90)      tpe_select <= 1'b1;
 				else if ((wdata[15:8] & 8'h90) == 8'h00) tpe_select <= 1'b0;
 			end

@@ -349,9 +349,18 @@ wire       dbcc_stall = (dbcc_left != 0);
 // rest of the stall hides under the bus wait, as it did on the 16-bit bus
 wire clkena = b_busy | berr_hold | (pace & ~dbcc_stall);
 
+wire bmap_soft_reset, kms_soft_reset, rtc_powerdown;
+reg  [3:0] warm_rst_cnt = 4'd0;
+always @(posedge clk) begin
+	if (reset) warm_rst_cnt <= 4'd0;
+	else if (bmap_soft_reset | kms_soft_reset | rtc_powerdown) warm_rst_cnt <= 4'hF;
+	else if (warm_rst_cnt != 4'd0) warm_rst_cnt <= warm_rst_cnt - 4'd1;
+end
+wire sys_reset = reset | (warm_rst_cnt != 4'd0);
+
 always @(posedge clk) begin
 	dbcc_prev <= in_dbcc;
-	if (reset) begin
+	if (sys_reset) begin
 		dbcc_left  <= 0;
 		dbcc_since <= DBCC_MAX_W;
 		dbcc_frac  <= 0;
@@ -386,7 +395,7 @@ ap040_tg68k_compat #(
 ) cpu
 (
 	.clk(clk),
-	.nreset(~reset),
+	.nreset(~sys_reset),
 	.clkena_in(clkena),
 	.tick_in(1'b1), // Sample interrupts every clock, including bus waits.
 
@@ -467,10 +476,10 @@ ap040_tg68k_compat #(
 	.debug_exception(dbg_exception)
 );
 
-// devices also see the RESET instruction
+// devices also see the RESET instruction and software/KMS/RTC warm resets
 // registered: a global-routed net (NeXT.qsf), ~4,000 device registers
 reg  dev_reset = 1;
-always @(posedge clk) dev_reset <= reset | ~nresetout;
+always @(posedge clk) dev_reset <= sys_reset | ~nresetout;
 
 //----------------------------------------------------------------------------
 // address decode
@@ -651,7 +660,7 @@ always @(posedge clk) begin
 	end
 
 	dma_snoop_stb <= 0;
-	if (reset) begin
+	if (sys_reset) begin
 		state <= S_IDLE;
 		berr_hold <= 0;
 		{sel_rom, sel_vram, sel_io, sel_bmap} <= 0;
@@ -1197,6 +1206,7 @@ next_scr #(.CLK_HZ(CLK_HZ), .CLK_REAL_HZ(CLK_REAL_HZ)) scr
 	.softint2(softint2),
 	.scr2_0_out(scr2_0),
 	.scr2_3_out(scr2_3),
+	.rtc_powerdown(rtc_powerdown),
 	.nv_active(nv_active),
 	.nv_addr(nv_addr),
 	.nv_wdata(nv_wdata),
@@ -1357,6 +1367,7 @@ next_kms_snd #(.CLK_HZ(CLK_HZ), .CLK_REAL_HZ(CLK_REAL_HZ)) kms_snd
 	.int_keymouse(int_keymouse),
 	.int_nmi(int_nmi),
 	.int_power(int_power),
+	.soft_reset(kms_soft_reset),
 	.audio_l(kms_l),
 	.audio_r(kms_r)
 );
@@ -1665,7 +1676,8 @@ next_bmap bmap
 	.tpe_link(enet_connected),
 	.tpe_select(bmap_tpe_select),
 	.dsp_hreq_en(bmap_dsp_hreq_en),
-	.dsp_txdn_en(bmap_dsp_txdn_en)
+	.dsp_txdn_en(bmap_dsp_txdn_en),
+	.soft_reset(bmap_soft_reset)
 );
 
 // interrupt controller

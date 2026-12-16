@@ -81,6 +81,7 @@ module next_kms_snd #(
 	output        int_keymouse,    // INT_KEYMOUSE level
 	output        int_nmi,         // INT_NMI level (Command + backquote)
 	output reg    int_power,       // F10 held: separate INT_POWER, not a KMS event
+	output reg    soft_reset,      // Left Cmd + Left Alt + Keypad * warm reset pulse
 
 	// Codec input DMA lives in next_snd_in; share the KMS control/status.
 	output reg    sndin_active,
@@ -128,6 +129,7 @@ always @(posedge clk) begin
 end
 reg  [3:0] km_address;           // stored pre-masked with 0x0E
 reg [31:0] km_dev_msk;
+reg [15:0] last_kbd16, last_mouse16;
 reg  [6:0] mods;
 reg        capslock;
 reg  [1:0] ctrl_down;           // retain each Control key independently
@@ -147,7 +149,8 @@ wire kbd_enabled =
 	((km_dev_msk[23:20] == dev_addr) && (km_dev_msk[23:20] != 4'hF)) ||
 	((km_dev_msk[19:16] == dev_addr) && (km_dev_msk[19:16] != 4'hF)) ||
 	((km_dev_msk[15:12] == dev_addr) && (km_dev_msk[15:12] != 4'hF)) ||
-	((km_dev_msk[11:8]  == dev_addr) && (km_dev_msk[11:8]  != 4'hF));
+	((km_dev_msk[11:8]  == dev_addr) && (km_dev_msk[11:8]  != 4'hF)) ||
+	((km_dev_msk[7:4]   == dev_addr) && (km_dev_msk[7:4]   != 4'hF));
 
 // The mouse is the keyboard's device address with the KM_MOUSE bit set
 // (kms.c: addr = km_addr | KM_MOUSE); device 1 alongside the keyboard's 0
@@ -159,7 +162,8 @@ wire mouse_enabled =
 	((km_dev_msk[23:20] == dev_addr_mouse) && (km_dev_msk[23:20] != 4'hF)) ||
 	((km_dev_msk[19:16] == dev_addr_mouse) && (km_dev_msk[19:16] != 4'hF)) ||
 	((km_dev_msk[15:12] == dev_addr_mouse) && (km_dev_msk[15:12] != 4'hF)) ||
-	((km_dev_msk[11:8]  == dev_addr_mouse) && (km_dev_msk[11:8]  != 4'hF));
+	((km_dev_msk[11:8]  == dev_addr_mouse) && (km_dev_msk[11:8]  != 4'hF)) ||
+	((km_dev_msk[7:4]   == dev_addr_mouse) && (km_dev_msk[7:4]   != 4'hF));
 
 reg       sndout_active;
 reg       snd_underrun;
@@ -177,8 +181,11 @@ reg [7:0] gpo;
 wire kms_execute = sel_kms && we && addr[3:1] == 3'd3 && be[0];
 wire [31:0] command_data = {kms_data[31:16],
                             be[1] ? wdata[15:8] : kms_data[15:8], wdata[7:0]};
-wire kms_reset_command = kms_execute && st_cmd == 8'hff && command_data == 32'hffffffff;
-wire output_command = kms_execute && (st_cmd & 8'hc7) == 8'h07;
+wire kms_disable_reset = sel_kms && we && be[1] && (addr[3:1] == 3'h1) &&
+                         st_tx[1] && !wdata[9];
+wire kms_reset_command = (kms_execute && !st_tx[0] && st_cmd == 8'hff && command_data == 32'hffffffff) ||
+                         kms_disable_reset;
+wire output_command = kms_execute && !st_tx[0] && (st_cmd & 8'hc7) == 8'h07;
 
 assign int_snd_ovrun = snd_underrun | sndin_overrun;
 
@@ -266,13 +273,17 @@ reg [AF_AW-1:0] af_wr, af_rd;
 reg [AF_AW:0]   af_cnt;
 wire af_full  = (af_cnt == AF_DEPTH);
 wire af_empty = (af_cnt == 0);
-wire af_push = (est == E_ACK) && m_ack && !m_err && !dma_cancelled && !output_cancel;
+wire dma_af_push = (est == E_ACK) && m_ack && !m_err && !dma_cancelled && !output_cancel;
+wire c7_af_push  = kms_execute && !st_tx[0] && (st_cmd == 8'hC7) && sndout_active &&
+                   !af_full && !dma_af_push && !output_cancel;
+wire af_push = dma_af_push || c7_af_push;
+wire [31:0] af_wdata = c7_af_push ? command_data : m_dout;
 wire af_pop = sample_tick && !af_empty &&
               (!sndout_mode[0] || !repeat_phase) && !output_flush;
 wire [AF_AW-1:0] af_rd_next = (reset || output_flush) ? 8'd0 :
                               af_pop ? (af_rd + 1'd1) : af_rd;
 always @(posedge clk) begin
-	if (af_push) afifo[af_wr] <= m_dout;
+	if (af_push) afifo[af_wr] <= af_wdata;
 	af_m10k_q <= afifo[af_rd_next];
 end
 wire [31:0] af_head = af_rw_haz ? repeat_frame : af_m10k_q;
@@ -428,8 +439,10 @@ always @(posedge clk) kc_rom_q <= keymap_rom[{ps2_key[8], ps2_key[7:0]}];
 // the NeXT wants down-positive, so dy is negated.
 reg         ps2_mouse_tgl_d;
 wire        mouse_event = (ps2_mouse[24] != ps2_mouse_tgl_d);
-wire signed [8:0] mouse_dx =  $signed({ps2_mouse[4], ps2_mouse[15:8]});
-wire signed [8:0] mouse_dy = -$signed({ps2_mouse[5], ps2_mouse[23:16]});
+wire signed [8:0] mouse_dx = ps2_mouse[6] ? (ps2_mouse[4] ? -9'sd63 : 9'sd63) :
+                                             $signed({ps2_mouse[4], ps2_mouse[15:8]});
+wire signed [8:0] mouse_dy = ps2_mouse[7] ? (ps2_mouse[5] ?  9'sd63 : -9'sd63) :
+                                            -$signed({ps2_mouse[5], ps2_mouse[23:16]});
 wire        m_left  = ps2_mouse[0];
 wire        m_right = ps2_mouse[1];
 // NeXT mouse word: [15:9] y, [8] right-up, [7:1] x, [0] left-up
@@ -511,18 +524,41 @@ task automatic kms_command;
 			km_dev_msk <= data;
 		end
 		else if (cmd == 8'hC5) begin : kmreg
-			// KMSCMD_KMREG, access_km_reg(): the data long is already
-			// assembled except its lowest byte, which is in this write
+			// KMSCMD_KMREG, km_access() in kms.c
 			reg [7:0] reg_addr, reg_data;
 			reg_addr = data[31:24];
 			reg_data = data[23:16];
-			if (reg_addr == 8'hEF) begin
+			if (reg_addr == 8'h0F) begin
+				km_address <= 4'd0;
+				km_dev_msk <= 32'd0;
+				last_kbd16 <= 16'd0;
+				last_mouse16 <= 16'd0;
+				kms_response(4'd0);
+			end
+			else if (reg_addr == 8'hEF) begin
 				km_address <= {reg_data[3:1], 1'b0};
 				kms_response({reg_data[3:1], 1'b0});
 			end
+			else if (reg_addr[4]) begin
+				// KM_CMD_READ: device_cmd = reg_addr[7:5]
+				if (reg_addr[7:5] == 3'd0 && (reg_addr[3:0] != 4'hF) &&
+				    (reg_addr[3:1] == km_address[3:1])) begin
+					km_data <= {4'b0010, 4'd0, 8'd0,
+					            (reg_addr[0] ? last_mouse16 : last_kbd16)};
+					km_reading_lo <= 1'b1;
+					kms_interrupt;
+				end
+				else if (reg_addr[7:5] == 3'd7 && (reg_addr[3:0] != 4'hF) &&
+				         (reg_addr[3:1] == km_address[3:1])) begin
+					km_data <= {4'b0010, 4'd0, 8'h00, 8'h01,
+					            (reg_addr[0] ? 8'h02 : 8'h01)};
+					km_reading_lo <= 1'b1;
+					kms_interrupt;
+				end
+				else kms_response(4'd0);
+			end
 			else begin
-				// reset (0x0F), reads and writes all answer the same
-				kms_response(km_address);
+				kms_response(4'd0);
 			end
 		end
 		else if ((cmd & 8'hC7) == 8'h07) begin
@@ -566,7 +602,7 @@ endtask
 
 reg [6:0] kb_mb_w, kb_nmods_w, kb_eff_mods_w;
 reg [1:0] kb_nctrl_w;
-reg       kb_caps_ev_w, kb_ncaps_w, kb_is_nmi_w;
+reg       kb_caps_ev_w, kb_ncaps_w, kb_is_nmi_w, kb_is_rst_w;
 
 always @(*) begin
 	kb_mb_w      = mod_bit(ps2_ext, ps2_code, swap_cmd_alt);
@@ -582,6 +618,8 @@ always @(*) begin
 	kb_is_nmi_w   = kbd_enabled && (km_address[3:1] == 3'd0) && ps2_make &&
 	                (kc_rom_q == 7'h26) && (kb_eff_mods_w[4:3] != 2'b00) &&
 	                (kb_eff_mods_w[6:5] == 2'b00) && (kb_eff_mods_w[2:0] == 3'b000);
+	kb_is_rst_w   = kbd_enabled && (km_address[3:1] == 3'd0) && ps2_make &&
+	                (kc_rom_q == 7'h25) && (kb_eff_mods_w == 7'h28);
 
 	kq_push_w = 1'b0;
 	kq_pop_w  = 1'b0;
@@ -590,7 +628,7 @@ always @(*) begin
 		if (!st_km[6] && !km_reading_lo && !kq_empty && !kq_wait && !(sel_kms && we))
 			kq_pop_w = 1'b1;
 		if (ps2_event) begin
-			if ((kc_rom_q != 7'h58) && !kb_is_nmi_w &&
+			if ((kc_rom_q != 7'h58) && !kb_is_nmi_w && !kb_is_rst_w &&
 			    ((kc_rom_q != 7'd0) || (kb_mb_w != 7'd0) || kb_caps_ev_w)) begin
 				if (kbd_enabled && (st_km[6] || km_reading_lo || !kq_empty || (sel_kms && we)) &&
 				    (!kq_full || kq_pop_w)) begin
@@ -610,6 +648,7 @@ end
 
 always @(posedge clk) begin
 	sndin_clear <= 0;
+	soft_reset <= 0;
 	if (reset) begin
 		st_snd <= 0; st_km <= 0; st_tx <= 0; st_cmd <= 0;
 		kms_data <= 0;
@@ -618,6 +657,8 @@ always @(posedge clk) begin
 		kq_wr <= 0; kq_rd <= 0; kq_cnt <= 0; kq_wait <= 0;
 		km_address <= 0;
 		km_dev_msk <= 0;
+		last_kbd16 <= 0;
+		last_mouse16 <= 0;
 		mods <= 0;
 		capslock <= 0;
 		ctrl_down <= 0;
@@ -669,7 +710,7 @@ always @(posedge clk) begin
 			af_wr <= af_wr + 1'd1;
 			if ((af_wr == af_rd_next) &&
 			    !((repeat_phase && !sample_tick) || (sndout_mode[0] && af_pop))) begin
-				repeat_frame <= m_dout;
+				repeat_frame <= af_wdata;
 				af_rw_haz <= 1'b1;
 			end
 		end
@@ -721,8 +762,10 @@ always @(posedge clk) begin
 				if (kb_caps_ev_w) caps_down <= ps2_make;
 				capslock  <= kb_ncaps_w;
 				if (kc_rom_q == 7'h58) int_power <= ps2_make;
+				else if (kb_is_rst_w)  soft_reset <= 1'b1;
 				else if (kb_is_nmi_w)  st_km <= st_km | NMI_RECEIVED;
 				else if ((kc_rom_q != 7'd0 || kb_mb_w != 7'd0 || kb_caps_ev_w) && kbd_enabled) begin
+					last_kbd16 <= {1'b1, kb_eff_mods_w, !ps2_make, kc_rom_q};
 					if (!km_busy) begin
 						km_data       <= {4'b0001, km_address, 8'd0,
 						                  1'b1, kb_eff_mods_w, !ps2_make, kc_rom_q};
@@ -736,6 +779,7 @@ always @(posedge clk) begin
 			else if (mouse_event) begin
 				ps2_mouse_tgl_d <= ps2_mouse[24];
 				if (mouse_enabled) begin
+					last_mouse16 <= mouse16;
 					if (!km_busy) begin
 						km_data       <= {4'b0000, km_address[3:1], 1'b1, 8'd0, mouse16};
 						km_reading_lo <= 1'b1;
@@ -795,8 +839,32 @@ always @(posedge clk) begin
 					3'h2: kms_data[23:16] <= wdata[7:0];
 					3'h3: begin
 						kms_data[7:0] <= wdata[7:0];
-						// KMS_Data_Write executes the pending command
-						kms_command(st_cmd, command_data);
+						// KMS_Data_Write executes the pending command (or loops back when TX_LOOP=1)
+						if (st_tx[0]) begin
+							case (st_cmd)
+								8'hC6: begin
+									if ((command_data & 32'h7000FFFF) == 32'h1000A825)
+										soft_reset <= 1'b1;
+									else if ((command_data & 32'h7000FFFF) == 32'h10008826 ||
+									         (command_data & 32'h7000FFFF) == 32'h10009026 ||
+									         (command_data & 32'h7000FFFF) == 32'h10009826)
+										st_km <= st_km | NMI_RECEIVED;
+									else begin
+										km_data <= command_data;
+										km_reading_lo <= 1'b1;
+										kms_interrupt;
+									end
+								end
+								8'h07: st_snd <= st_snd | SNDOUT_DMA_REQUEST;
+								8'h0F: begin
+									st_snd <= st_snd | SNDOUT_DMA_UNDERRUN;
+									snd_underrun <= 1'b1;
+								end
+								8'hC7: st_snd <= st_snd | SNDIN_DMA_REQUEST;
+								default: st_km <= st_km | KMS_RECEIVED | KMS_INT;
+							endcase
+						end
+						else kms_command(st_cmd, command_data);
 					end
 					default: ;
 				endcase
@@ -897,10 +965,12 @@ always @(posedge clk) begin
         // Last assignment wins over simultaneous command/status activity.
         // KMS reset stops codec activity, but preserves DMA registers.
         if (kms_reset_command) begin
-            st_snd <= 0; st_km <= 0; st_tx <= 0; st_cmd <= 0;
+            st_snd <= 0; st_km <= 0; st_cmd <= 0;
+            st_tx <= kms_disable_reset ? (wdata[15:8] & TX_LOOP) : 8'h00;
             kms_data <= 0; km_data <= 0; km_reading_lo <= 0;
             kq_wr <= 0; kq_rd <= 0; kq_cnt <= 0; kq_wait <= 0;
             km_address <= 0; km_dev_msk <= 0;
+            last_kbd16 <= 0; last_mouse16 <= 0;
             mods <= 0; capslock <= 0; ctrl_down <= 0; caps_down <= 0;
             // A KMS command reset does not release the separate power key.
             sndout_active <= 0; sndin_active <= 0; sndin_clear <= 1;
