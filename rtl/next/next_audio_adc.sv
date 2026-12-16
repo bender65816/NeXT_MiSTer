@@ -14,7 +14,7 @@ module next_audio_adc #(
 )(
 	input                    clk,
 	input                    reset,
-	input              [1:0] boost = 2'd0,
+	input              [1:0] boost,
 	inout              [3:0] ADC_BUS,
 	output reg signed [15:0] audio_in
 );
