@@ -2589,18 +2589,12 @@ task dispatch_dbcc;
 		state   <= S_DBCC1;
 	end
 endtask
-// Step D: the record applied in the decode cycle itself.  The immediate
-// forms take the body's own inline paths (immf / immf_reg), so the queue
-// ownership rules and the deferred S_IMMF case are unchanged; rr_b for the
-// immediate-to-register form is set by immf_reg on its inline path only, as
-// the body did.
-task apply_record_decode;
+// Step D: unified single-site decode record writer for both S_DECODE and
+// lookahead retirement (eliminating duplicate 25-register mux cones).
+task apply_record_unified;
+	input is_decode;
 	begin
-		// The record supersedes whatever the reduced body did for this
-		// opcode, including an exception it raised on a path the reducer
-		// left behind: the body's state write used to be overridden by the
-		// writes below, so the deferred exception entry is cancelled here.
-		xgo = 0;
+		if (is_decode) xgo = 0;
 		if (n_p_src_v) p_src <= n_p_src;
 		if (n_p_dst_v) p_dst <= n_p_dst;
 		if (n_p_rmw_v) p_rmw <= n_p_rmw;
@@ -2620,45 +2614,8 @@ task apply_record_decode;
 		if (n_src_rn_r_v) src_rn_r <= n_src_rn_r;
 		if (n_src_mode_r_v) src_mode_r <= n_src_mode_r;
 		if (n_rr_a_v) rr_a <= n_rr_a;
-		if (n_rr_b_v && n_next != NX_IMMREG) rr_b <= n_rr_b;
-		if (n_src_val_v) src_val <= n_src_val;
-		if (n_sh_rox_v) sh_rox <= n_sh_rox;
-		if (n_md_isdiv_v) md_isdiv <= n_md_isdiv;
-		if (n_md_sign_v) md_sign <= n_md_sign;
-		if (n_lk_cyc_v) lk_cyc <= n_lk_cyc;
-		case (n_next)
-			NX_PSTART: state <= S_PIPE_START;
-			NX_PREGS:  state <= S_PIPE_REGS;
-			NX_IMMF_PSTART: immf(n_immn, S_PIPE_START);
-			NX_IMMREG: immf_reg(n_immn, n_rr_b);
-			default: begin end
-		endcase
-	end
-endtask
-
-task apply_record;
-	begin
-		if (n_p_src_v) p_src <= n_p_src;
-		if (n_p_dst_v) p_dst <= n_p_dst;
-		if (n_p_rmw_v) p_rmw <= n_p_rmw;
-		if (n_p_wbsup_v) p_wbsup <= n_p_wbsup;
-		if (n_p_flags_v) p_flags <= n_p_flags;
-		if (n_p_sextw_v) p_sextw <= n_p_sextw;
-		if (n_p_dst_mem_bit_v) p_dst_mem_bit <= n_p_dst_mem_bit;
-		if (n_exec_kind_v) exec_kind <= n_exec_kind;
-		if (n_op_size_v) op_size <= n_op_size;
-		if (n_alu_op_v) alu_op <= n_alu_op;
-		if (n_p_dreg_v) p_dreg <= n_p_dreg;
-		if (n_p_dsize_v) p_dsize <= n_p_dsize;
-		if (n_p_ssize_v) p_ssize <= n_p_ssize;
-		if (n_p_sreg_v) p_sreg <= n_p_sreg;
-		if (n_dst_rn_r_v) dst_rn_r <= n_dst_rn_r;
-		if (n_dst_mode_r_v) dst_mode_r <= n_dst_mode_r;
-		if (n_src_rn_r_v) src_rn_r <= n_src_rn_r;
-		if (n_src_mode_r_v) src_mode_r <= n_src_mode_r;
-		if (n_rr_a_v) rr_a <= n_rr_a;
-		if (n_rr_b_v) rr_b <= n_rr_b;
-		if (n_src_val_v) src_val <= n_src_val;
+		if (n_rr_b_v && !(is_decode && n_next == NX_IMMREG)) rr_b <= n_rr_b;
+		if (n_src_val_v) src_val <= {28'd0, rd_qval};
 		if (n_sh_rox_v) sh_rox <= n_sh_rox;
 		if (n_md_isdiv_v) md_isdiv <= n_md_isdiv;
 		if (n_md_sign_v) md_sign <= n_md_sign;
@@ -2667,16 +2624,22 @@ task apply_record;
 			NX_PSTART: state <= S_PIPE_START;
 			NX_PREGS:  state <= S_PIPE_REGS;
 			NX_IMMF_PSTART: begin
-				imm <= n_immv;
-				epf_pop = 2'd1 + n_immn;
-				pc <= pc + 32'd2 + {29'd0, n_immn, 1'b0};
-				state <= S_PIPE_START;
+				if (is_decode) immf(n_immn, S_PIPE_START);
+				else begin
+					imm <= n_immv;
+					epf_pop = 2'd1 + n_immn;
+					pc <= pc + 32'd2 + {29'd0, n_immn, 1'b0};
+					state <= S_PIPE_START;
+				end
 			end
 			NX_IMMREG: begin
-				src_val <= n_immv; imm <= n_immv; x_ext <= n_immv;
-				epf_pop = 2'd1 + n_immn;
-				pc <= pc + 32'd2 + {29'd0, n_immn, 1'b0};
-				state <= S_PIPE_REGS;
+				if (is_decode) immf_reg(n_immn, n_rr_b);
+				else begin
+					src_val <= n_immv; imm <= n_immv; x_ext <= n_immv;
+					epf_pop = 2'd1 + n_immn;
+					pc <= pc + 32'd2 + {29'd0, n_immn, 1'b0};
+					state <= S_PIPE_REGS;
+				end
 			end
 			default: begin end
 		endcase
@@ -3203,7 +3166,8 @@ reg [2:0]    n_src_rn_r; reg n_src_rn_r_v;
 reg [2:0]    n_src_mode_r; reg n_src_mode_r_v;
 reg [3:0]    n_rr_a; reg n_rr_a_v;
 reg [3:0]    n_rr_b; reg n_rr_b_v;
-reg [31:0]   n_src_val; reg n_src_val_v;
+reg          n_src_val_v;
+wire [31:0]  n_src_val = {28'd0, rd_qval};
 reg          n_sh_rox; reg n_sh_rox_v;
 reg          n_md_isdiv; reg n_md_isdiv_v;
 reg          n_md_sign; reg n_md_sign_v;
@@ -3230,7 +3194,7 @@ always @* begin : decode_record
 	n_src_mode_r = 0; n_src_mode_r_v = 0;
 	n_rr_a = 0; n_rr_a_v = 0;
 	n_rr_b = 0; n_rr_b_v = 0;
-	n_src_val = 0; n_src_val_v = 0;
+	n_src_val_v = 0;
 	n_sh_rox = 0; n_sh_rox_v = 0;
 	n_md_isdiv = 0; n_md_isdiv_v = 0;
 	n_md_sign = 0; n_md_sign_v = 0;
@@ -3825,18 +3789,10 @@ always @* begin : decode_record
 								begin n_rr_a = {1'b0, rdd_rn}; n_rr_a_v = 1; end
 								n_inplace = 1;
 							end
-							else if (rdd_mode == 3'b111 && rdd_rn >= 3'b010 && rdd_rn <= 3'b100) begin
+							else 							if (rdd_mode == 3'b111 && rdd_rn >= 3'b010 && rdd_rn <= 3'b100) begin
 								// TRAPcc (optional operand words are consumed
 								// but otherwise ignored)
-								if (rdd_rn == 3'b010)
-									n_inplace = 1;
-								else if (rdd_rn == 3'b011)
-									n_inplace = 1;
-								else begin
-									if (cond_true(rd_ir[11:8]))
-										n_inplace = 1;
-									else n_inplace = 1;
-								end
+								n_inplace = 1;
 							end
 							else begin
 								// Scc
@@ -3853,7 +3809,7 @@ always @* begin : decode_record
 							// Register quick forms are handled by rd_valid above.
 							begin n_alu_op = rd_ir[8] ? `AP040_ALU_SUB : `AP040_ALU_ADD; n_alu_op_v = 1; end
 							begin n_p_src = SK_IMPL; n_p_src_v = 1; end
-							begin n_src_val = {28'd0, (rdd_reg9 == 3'd0) ? 4'd8 : {1'b0, rdd_reg9}}; n_src_val_v = 1; end
+							n_src_val_v = 1;
 							if (rdd_dst_not_alt) n_inplace = 1; // includes byte An
 							else begin
 								begin n_op_size = rdd_std_size; n_op_size_v = 1; end
@@ -3866,24 +3822,7 @@ always @* begin : decode_record
 					end
 
 					//---------------------------------------- 0x6: Bcc/BSR/BRA
-					4'h6: begin
-						if (rd_ir[7:0] == 8'h00 || rd_ir[7:0] == 8'hFF) begin
-							n_inplace = 1;
-							n_inplace = 1;
-							n_inplace = 1;
-						end
-						else if (rd_ir[11:8] == 4'h1) begin : bsr_b
-							// BSR.B; an odd target faults with A7 untouched
-							reg [31:0] bt;
-							bt = pc + sxb(rd_ir[7:0]);
-							if (bt[0]) n_inplace = 1;
-							else begin
-								n_inplace = 1;
-								n_inplace = 1;
-							end
-						end
-						else n_inplace = 1;
-					end
+					4'h6: n_inplace = 1;
 
 					//------------------------------------------- 0x7: MOVEQ
 					4'h7: begin
@@ -4226,7 +4165,7 @@ always @* begin : decode_record
 							end
 							else begin
 								begin n_p_src = SK_IMPL; n_p_src_v = 1; end
-								begin n_src_val = {26'd0, (rdd_reg9 == 3'd0) ? 6'd8 : {3'd0, rdd_reg9}}; n_src_val_v = 1; end
+								n_src_val_v = 1;
 							end
 							n_next = NX_PSTART;
 						end
@@ -8840,7 +8779,6 @@ always @(posedge clk) begin
 						end
 					endcase
 				end
-				if (!n_inplace) apply_record_decode;
 			end
 			S_STOP_LD: begin
 				epf_flush;
@@ -8893,7 +8831,6 @@ always @(posedge clk) begin
 
 		// The retire boundary the arm above asked for (see fetch_next).
 		if (mgo) mem_issue;
-		if (igo) immf_now(igo_n, igo_ret);
 		if (retire_req) fetch_next_body;
 		// go_pc_now and exc_now run after the lookahead arm (below): the
 		// arm's forward taken Bcc raises pgo, and go_pc's own address-error
@@ -8901,26 +8838,11 @@ always @(posedge clk) begin
 		// arm writes is written by either when they fire in the same cycle
 		// (a retire that pops never carries an exception).  (2026-09-17)
 
-		// Single shared-descriptor control writer. In normal decode only
-		// covered opcode families suppress their legacy body; unrelated
-		// system/FPU/control decoding carries no global rd_valid qualifier.
-		// For lookahead, rd_queue_pop proves fetch_next passed IRQ/trace,
-		// resident-PC/context and same-cycle flush checks. The bounded ALU
-		// producer set cannot change the active A7 bank or emit aux writes.
-		// S_DECODE itself never uses lookahead: rd_ir still selects ir there.
-		// A completed store with nothing left to do (S_MWR, r_m_ret ==
-		// S_NEXT) is a producer too: it retires through the same
-		// fetch_next, writes no register at that point, and its
-		// self-modifying-code flush already blocks the pop.
-		// Steps C/C2/C3: every retire that pops the next opcode (rd_queue_pop
-		// is set only by fetch_next's pop branch) hands it over from the
-		// descriptor or the decode record when they cover it, from this one
-		// site: the same call inside fetch_next was inlined at 83 sites and
-		// cost 8,400 ALMs of duplicated record muxes.
 		if (rd_valid && ((state == S_DECODE) || (rd_queue_pop && n_desc_ok)))
 			dispatch_reg_decode;
-		else if (rd_queue_pop && n_apply_ok)
-			apply_record;
+		else if (((state == S_DECODE) && !n_inplace) || (rd_queue_pop && n_apply_ok))
+			apply_record_unified(state == S_DECODE);
+		if (igo) immf_now(igo_n, igo_ret);
 		// The branch lookahead: fetch_next has just dispatched the Bcc at
 		// the head into S_DECODE; resolve it here instead.  Taken: the
 		// same redirect finish_bcc would take a cycle later (refill

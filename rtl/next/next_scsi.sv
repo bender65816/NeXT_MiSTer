@@ -400,7 +400,9 @@ reg        dma_w1, dma_w4;
 reg  [1:0] dma_wsrc;
 // Single-call-site fire flags: Quartus 17 has Auto Resource Sharing off by
 // default and duplicates inlined task logic if called from multiple FSM arms.
-reg        do_sink_step, do_cdb_step, do_start_cmd;
+reg        do_sink_step, do_cdb_step, do_start_cmd, do_dma_hit_limit, do_esp_disc_rst;
+reg        do_fifo_pop, do_fifo_push, do_hard_rst;
+reg  [7:0] fifo_push_v;
 localparam [1:0] SNI_ZERO = 2'd0, SNI_LBA = 2'd1,
                  SNI_CDB  = 2'd2, SNI_MAX = 2'd3;
 reg        sn_we, sn_info_we, sn_val;
@@ -841,7 +843,7 @@ task automatic cdb_receive;
 		endcase
 		cdb_n <= cdb_n + 1'd1;
 		if (cdb_n != 0 && cdb_n + 1'd1 == cdb_length(cdb0)) begin
-			if (mode_dma && d_csr[0] && d_next == d_limit) dma_hit_limit;
+			if (mode_dma && d_csr[0] && d_next == d_limit) do_dma_hit_limit = 1;
 			ti_aux_out <= 0;
 			sel_dma <= 0;
 			xst <= X_DISPATCH;
@@ -897,7 +899,7 @@ task automatic message_receive;
 		msg_reject <= reject;
 		if (abort_cmd) begin
 			msg_reject <= 0;
-			esp_disconnect_reset;
+			do_esp_disc_rst = 1;
 		end
 		else if (complete) begin
 			if (reject) begin
@@ -911,7 +913,7 @@ task automatic message_receive;
 				msg_reject <= 0;
 				sel_dma <= 0;
 				ti_aux_out <= 0;
-				if (d_csr[0] && d_next == d_limit) dma_hit_limit;
+				if (d_csr[0] && d_next == d_limit) do_dma_hit_limit = 1;
 				intstatus <= INTR_BS | INTR_FC;
 				esp_irq(IRQ_100US);
 			end
@@ -1002,7 +1004,7 @@ task automatic start_command;
 				fifo_clear;
 				cmd_inprogress <= 0;
 			end
-			7'h02: hard_reset;            // reset chip
+			7'h02: do_hard_rst = 1;       // reset chip
 			7'h03: begin                  // reset SCSI bus
 				cmd_busy <= 0;
 				flp_active <= 0;
@@ -1088,7 +1090,7 @@ task automatic start_command;
 					intstatus <= INTR_BS;
 					esp_irq(IRQ_100US);
 				end
-				else esp_disconnect_reset;
+				else do_esp_disc_rst = 1;
 			end
 			7'h18: begin                 // transfer pad
 				transfer_reported <= 0;
@@ -1116,7 +1118,7 @@ task automatic start_command;
 					cmd_inprogress <= 0;
 				end
 			end
-			7'h27: esp_disconnect_reset; // disconnect
+			7'h27: do_esp_disc_rst = 1;  // disconnect
 			7'h41, 7'h42, 7'h43: begin   // select, select with ATN, ATN and stop
 				// A select aborts whatever transfer state was left behind,
 				// including an in-flight memory request.
@@ -1193,17 +1195,17 @@ task automatic reg_write_even;
 	begin
 		case (a)
 			5'h00: wr_tcl <= v;
-			5'h01: fifo_push(v);
+			5'h01: begin do_fifo_push = 1; fifo_push_v = v; end
 			5'h02: selectbusid <= v;
 			5'h03: syncperiod <= v;
 			5'h04: configuration <= v;
 			5'h05: ;                     // test register
 			5'h10: begin
 				dma_control <= v;
-				if (v[1]) hard_reset;    // ESPCTRL_RESET
+				if (v[1]) do_hard_rst = 1; // ESPCTRL_RESET
 				// dma_esp_flush_buffer(): only an enabled device-to-memory
 				// channel with room in its window may drain one padded word.
-				if (v[2] && d_csr[0] && d_dev2m && d_next < d_limit) begin
+				if (!v[1] && v[2] && d_csr[0] && d_dev2m && d_next < d_limit) begin
 					if (dma_flush_count == 0)
 						// An IRQ expiring on this edge has already been
 						// raised by X_INT_WAIT; do not schedule it again.
@@ -1257,6 +1259,12 @@ always @(posedge clk) begin
 	do_sink_step = 0;
 	do_cdb_step = 0;
 	do_start_cmd = 0;
+	do_dma_hit_limit = 0;
+	do_esp_disc_rst = 0;
+	do_fifo_pop = 0;
+	do_fifo_push = 0;
+	do_hard_rst = 0;
+	fifo_push_v = 8'h00;
 	irq_req = IRQ_NONE;
 	sn_we = 0;
 	sn_info_we = 0;
@@ -1437,7 +1445,7 @@ always @(posedge clk) begin
 			else begin
 				if (fifoflags != 0) begin
 					t_lun <= fifo_head[2:0];
-					fifo_pop;
+					do_fifo_pop = 1;
 				end
 				else t_lun <= 0;
 				if (sel_stop || fifoflags == 0) begin
@@ -1457,7 +1465,7 @@ always @(posedge clk) begin
 			if (cpu_fifo_access) ;
 			else if (fifoflags != 0) begin
 				do_cdb_step = 1;
-				fifo_pop;
+				do_fifo_pop = 1;
 			end
 			else begin
 				intstatus <= INTR_BS | INTR_FC;
@@ -2096,7 +2104,7 @@ always @(posedge clk) begin
 			// has reached memory.
 			else if (flp_active && (buf_pos >= buf_limit) &&
 			         (dma_buf_size == 0)) begin
-				if (d_csr[0] && d_next == d_limit) dma_hit_limit;
+				if (d_csr[0] && d_next == d_limit) do_dma_hit_limit = 1;
 				flp_active <= 0;
 				flp_done   <= 1;
 				xst        <= X_IDLE;
@@ -2131,14 +2139,14 @@ always @(posedge clk) begin
 					dma_wsrc = DWS_FIFO;
 					dma_buf_limit <= dma_buf_limit + 1'd1;
 					dma_buf_size <= dma_buf_size + 1'd1;
-					fifo_pop;
+					do_fifo_pop = 1;
 				end
 			end
 			// esp_transfer_done(): counter end first, then phase change.
 			else if (!flp_active && (counter == 0 || phase != PHASE_DI)) begin
 				intstatus <= INTR_BS;
 				if (counter == 0) status[4] <= 1'b1;
-				if (d_next == d_limit) dma_hit_limit;
+				if (d_next == d_limit) do_dma_hit_limit = 1;
 				dma_irq_resume <= (dma_buf_size != 0) ? 2'd1 : 2'd0;
 				esp_irq(IRQ_100US);
 			end
@@ -2208,7 +2216,7 @@ always @(posedge clk) begin
 					m_din <= dma_rd_word;
 				end
 				else if (d_csr[0] && gap_us == 0 && d_next >= d_limit) begin
-					dma_hit_limit;
+					do_dma_hit_limit = 1;
 					if (!ti_aux_in && !flp_active && !transfer_reported &&
 					    (counter == 0 || phase != PHASE_DI)) begin
 						intstatus <= INTR_BS;
@@ -2242,7 +2250,7 @@ always @(posedge clk) begin
 				else dma_buf_size <= dma_buf_size - 5'd4;
 				if (dma_flush_active) begin
 					if (d_next + 32'd4 >= d_limit) begin
-						dma_hit_limit;
+						do_dma_hit_limit = 1;
 						// Further queued pumps cannot write this completed
 						// window.  A chained window is re-armed by software.
 						dma_flush_count <= 0;
@@ -2263,7 +2271,7 @@ always @(posedge clk) begin
 					                                      : flush_ret_xst;
 				end
 				else if (dma_irq_resume == 2'd1 && dma_buf_size <= 4) begin
-					if (d_next + 32'd4 >= d_limit) dma_hit_limit;
+					if (d_next + 32'd4 >= d_limit) do_dma_hit_limit = 1;
 					dma_irq_resume <= 0;
 					xst <= X_IDLE;
 				end
@@ -2297,7 +2305,7 @@ always @(posedge clk) begin
 			end
 			else if (flp_active && (buf_pos >= buf_limit) &&
 			         dma_buf_size == 0) begin
-				if (d_csr[0] && d_next == d_limit) dma_hit_limit;
+				if (d_csr[0] && d_next == d_limit) do_dma_hit_limit = 1;
 				flp_active <= 0;
 				flp_done   <= 1;
 				xst        <= X_IDLE;
@@ -2317,14 +2325,14 @@ always @(posedge clk) begin
 			else if (!flp_active && (counter == 0 || phase != PHASE_DO)) begin
 				intstatus <= INTR_BS;
 				if (counter == 0) status[4] <= 1'b1;
-				if (d_csr[0] && d_next == d_limit) dma_hit_limit;
+				if (d_csr[0] && d_next == d_limit) do_dma_hit_limit = 1;
 				dma_irq_resume <= (dma_buf_size != 0) ? 2'd2 : 2'd0;
 				esp_irq(IRQ_100US);
 			end
 			else if (!d_csr[0] || gap_us != 0) ;
 			else if (d_next < d_limit) xst <= X_DO_RD;
 			else begin
-				dma_hit_limit;
+				do_dma_hit_limit = 1;
 				xst <= X_DO_CHK;
 			end
 		end
@@ -2388,7 +2396,7 @@ always @(posedge clk) begin
 			else if (!flp_active && (counter == 0 || phase != PHASE_DO)) begin
 				intstatus <= INTR_BS;
 				if (counter == 0) status[4] <= 1'b1;
-				if (d_csr[0] && d_next == d_limit) dma_hit_limit;
+				if (d_csr[0] && d_next == d_limit) do_dma_hit_limit = 1;
 				dma_irq_resume <= 2'd2;
 				esp_irq(IRQ_100US);
 			end
@@ -2456,7 +2464,7 @@ always @(posedge clk) begin
 			if (cpu_fifo_access) ;
 			else if (fifoflags == 5'd16) xst <= X_FDI_CHK;
 			else begin
-				fifo_push(eng_q);
+				do_fifo_push = 1; fifo_push_v = eng_q;
 				buf_pos <= buf_pos + 1'd1;
 				counter <= counter - 1'd1;
 				if (buf_pos + 1'd1 >= buf_limit) begin
@@ -2485,7 +2493,7 @@ always @(posedge clk) begin
 				esp_irq(IRQ_100US);
 			end
 			else if (fifoflags != 0) begin
-				fifo_pop;
+				do_fifo_pop = 1;
 				if (mode_dma) counter <= counter - 1'd1;
 				if (do_sink) begin
 					do_sink_step = 1;
@@ -2526,14 +2534,14 @@ always @(posedge clk) begin
 					cmd_waiting <= 0;
 				end
 				if (mode_dma && counter == 0) status[4] <= 1;
-				if (mode_dma && d_csr[0] && d_next == d_limit) dma_hit_limit;
+				if (mode_dma && d_csr[0] && d_next == d_limit) do_dma_hit_limit = 1;
 				ti_aux_out <= 0;
 				sel_dma <= 0;
 				esp_irq(IRQ_100US);
 			end
 			else if (ti_out_fifo || (mode_dma && dma_control[4] && d_csr[0] &&
 			         dma_buf_limit == 16 && dma_buf_size != 0)) begin
-				if (ti_out_fifo) fifo_pop;
+				if (ti_out_fifo) do_fifo_pop = 1;
 				else begin
 					if (!ti_dma_started) dma_status_toggle;
 					ti_dma_started <= 1;
@@ -2551,7 +2559,7 @@ always @(posedge clk) begin
 			end
 			else if (mode_dma && dma_control[4] && d_csr[0]) begin
 				if (d_next < d_limit) xst <= X_DO_RD;
-				else dma_hit_limit;
+				else do_dma_hit_limit = 1;
 			end
 		end
 
@@ -2570,18 +2578,18 @@ always @(posedge clk) begin
 				dma_wsrc = DWS_FIFO;
 				dma_buf_limit <= dma_buf_limit + 1'd1;
 				dma_buf_size <= dma_buf_size + 1'd1;
-				fifo_pop;
+				do_fifo_pop = 1;
 			end
 			else if (fifoflags == 16 && !(mode_dma && dma_control[4])) ;
 			else begin
 				if (mode_dma && dma_control[4]) begin
 					dma_w1 = 1;
 					dma_wsrc = (phase == PHASE_ST) ? DWS_STAT : DWS_MSG;
-					dma_buf_limit <= dma_buf_limit + 1'd1;
-					dma_buf_size <= dma_buf_size + 1'd1;
+					dma_buf_limit <= 5'd1;
+					dma_buf_size <= 5'd1;
 					dma_irq_resume <= 1;
 				end
-				else fifo_push((phase == PHASE_ST) ? t_status : t_message);
+				else begin do_fifo_push = 1; fifo_push_v = (phase == PHASE_ST) ? t_status : t_message; end
 				if (mode_dma) begin
 					counter <= counter - 1'd1;
 					if (counter == 1) status[4] <= 1;
@@ -2599,7 +2607,7 @@ always @(posedge clk) begin
 		//------------------------------------------------------------
 		X_ICCS1: begin
 			if (!cpu_fifo_access) begin
-				fifo_push(t_status);
+				do_fifo_push = 1; fifo_push_v = t_status;
 				phase <= PHASE_MI;           // SCSIdisk_Send_Status()
 				xst <= X_ICCS2;
 			end
@@ -2607,7 +2615,7 @@ always @(posedge clk) begin
 
 		X_ICCS2: begin
 			if (!cpu_fifo_access) begin
-				fifo_push(t_message);
+				do_fifo_push = 1; fifo_push_v = t_message;
 				mi_held <= 1;
 				intstatus <= INTR_FC;
 				esp_irq(IRQ_100US);
@@ -2636,7 +2644,7 @@ always @(posedge clk) begin
 
 		X_PIO_GET: begin
 			if (!cpu_fifo_access && fifoflags != 16) begin
-				fifo_push(eng_q);
+				do_fifo_push = 1; fifo_push_v = eng_q;
 				buf_pos <= buf_pos + 1'd1;
 				if (buf_pos + 1'd1 >= buf_limit) begin
 					if (!buf_disk || blockcounter == 0) phase <= PHASE_ST;
@@ -2657,8 +2665,9 @@ always @(posedge clk) begin
 		default: xst <= X_IDLE;
 		endcase
 
-		if (do_sink_step) sink_consume((xst == X_FDO) ? fifo_head : pad_mode ? 8'h00 : dma_rd0);
-		if (do_cdb_step)  cdb_receive((xst == X_SEL_CDB || ti_out_fifo) ? fifo_head : dma_rd0);
+		if (do_sink_step)     sink_consume((xst == X_FDO) ? fifo_head : pad_mode ? 8'h00 : dma_rd0);
+		if (do_cdb_step)      cdb_receive((xst == X_SEL_CDB || ti_out_fifo) ? fifo_head : dma_rd0);
+		if (do_dma_hit_limit) dma_hit_limit;
 
 		if (dma_w4) begin
 			dma_b0[dma_lr] <= dma_wrot[31:24];
@@ -2690,7 +2699,7 @@ always @(posedge clk) begin
 			else begin
 				// read side effects
 				if (be[1] && addr[5:1] == 5'h01)
-					fifo_pop;
+					do_fifo_pop = 1;
 				if (be[0] && addr[5:1] == 5'h02 && status[7]) begin
 					intstatus <= 8'h00;
 					status <= status & ~(STAT_INT|STAT_VGC|STAT_PE|STAT_GE);
@@ -2706,6 +2715,10 @@ always @(posedge clk) begin
 			end
 			if (do_start_cmd) start_command(we ? wdata[7:0] : command1);
 		end
+		if (do_fifo_pop)     fifo_pop;
+		if (do_fifo_push)    fifo_push(fifo_push_v);
+		if (do_esp_disc_rst) esp_disconnect_reset;
+		if (do_hard_rst)     hard_reset;
 
 		if (irq_req != IRQ_NONE) begin
 			dly_us <= (irq_req == IRQ_SELTOUT) ? seltout_us :
