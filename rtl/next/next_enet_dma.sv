@@ -412,7 +412,7 @@ always @(posedge clk) begin
 		tx_next <= 0; tx_limit <= 0; tx_start <= 0; tx_stop <= 0;
 		rx_next <= 0; rx_limit <= 0; rx_start <= 0; rx_stop <= 0;
 		tx_snext <= 0; rx_snext <= 0; rx_slimit <= 0;
-		pkt_pad_zero <= 0; pkt_valid_len <= 0;
+		pkt_valid_len <= 0;
 		tx_len <= 0; rx_len <= 0; rx_pos <= 0;
 		rx_from_loop <= 0; rx_chained <= 0;
 		btx_req <= 0; btx_len <= 0; btx_ack <= 0;
