@@ -241,13 +241,20 @@ initial begin
 	// Assemble DSP56001 Test Firmware (bootstrapped via factory p_rom Mode 1)
 	//------------------------------------------------------------------------
 	// Vectors
-	prog[9'h000] = 24'h0C0030; // JMP $0030
+	prog[9'h000] = 24'h0C0040; // JMP $0040 (leave $0002..$003F vectors clear)
 	prog[9'h00A] = 24'h205F00; // IRQB ($000A) Fast Interrupt: MOVE (R7)+
 	prog[9'h00B] = 24'h000000; // NOP
+	prog[9'h01C] = 24'h205D00; // SCI Timer ($001C) Fast Interrupt: MOVE (R5)+
+	prog[9'h01D] = 24'h000000; // NOP
 	prog[9'h024] = 24'h205E00; // Host Cmd default ($0024, CVR=$12) Fast: MOVE (R6)+
 	prog[9'h025] = 24'h000000; // NOP
-	prog[9'h028] = 24'h0D0130; // Host Cmd ($0028, CVR=$14) Long: JSR $0090
+	prog[9'h028] = 24'h0D0130; // Host Cmd ($0028, CVR=$14) Long: JSR $0130
 	prog[9'h029] = 24'h000000; // NOP
+	prog[9'h02C] = 24'h000000; // Host Cmd ($002C, CVR=$16) Fast w/ 2-word inst at +1: NOP
+	prog[9'h02D] = 24'h47F400; // MOVE #$55AA77, Y1 (2-word instruction spanning $002D..$002E!)
+	prog[9'h02E] = 24'h55AA77;
+	prog[9'h03E] = 24'h205C00; // ILLEGAL ($003E) Fast Interrupt: MOVE (R4)+
+	prog[9'h03F] = 24'h000000; // NOP
 
 	// Helper $0080: recv_x0 (wait HRDF, read X:$FFEB -> X0, RTS)
 	prog[9'h120] = 24'h0AA980; // JCLR #0, X:$FFE9, $0120
@@ -268,8 +275,10 @@ initial begin
 	prog[9'h133] = 24'h08D62B; // MOVEP R6, X:$FFEB
 	prog[9'h134] = 24'h000004; // RTI
 
-	// Main test sequence at $0030
-	k = 32'h030;
+	// Main test sequence at $0040
+	k = 32'h040;
+	prog[k[8:0]] = 24'h340000; k = k + 1; // MOVE #0, R4
+	prog[k[8:0]] = 24'h350000; k = k + 1; // MOVE #0, R5
 	prog[k[8:0]] = 24'h360000; k = k + 1; // MOVE #0, R6
 	prog[k[8:0]] = 24'h370000; k = k + 1; // MOVE #0, R7
 
@@ -355,6 +364,32 @@ initial begin
 	prog[k[8:0]] = 24'h20CC00; k = k + 1; // MOVE Y0, A1 -> expect 0x654321
 	prog[k[8:0]] = 24'h0D0128; k = k + 1;
 
+	// 3b) MOVE L: for A, B, AB, BA (saturation limiting + dual accumulator swap)
+	prog[k[8:0]] = 24'h248000; k = k + 1; // MOVE #$80, X0 (-1.0)
+	prog[k[8:0]] = 24'h200080; k = k + 1; // MPY +X0,X0,A (A = +1.0 = 00:800000:000000)
+	prog[k[8:0]] = 24'h481000; k = k + 1; // MOVE A, L:$10 -> X:$10=7FFFFF, Y:$10=FFFFFF (limited!)
+	prog[k[8:0]] = 24'h499000; k = k + 1; // MOVE L:$10, B -> B1=7FFFFF, B0=FFFFFF
+	prog[k[8:0]] = 24'h21AC00; k = k + 1; // MOVE B1, A1 -> expect 0x7FFFFF
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h212C00; k = k + 1; // MOVE B0, A1 -> expect 0xFFFFFF
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+
+	prog[k[8:0]] = 24'h56F400; k = k + 1; // MOVE #$13579B, A
+	prog[k[8:0]] = 24'h13579B; k = k + 1;
+	prog[k[8:0]] = 24'h57F400; k = k + 1; // MOVE #$2468AC, B
+	prog[k[8:0]] = 24'h2468AC; k = k + 1;
+	prog[k[8:0]] = 24'h4A1100; k = k + 1; // MOVE AB, L:$11 -> X:$11=13579B, Y:$11=2468AC
+	prog[k[8:0]] = 24'h4B9100; k = k + 1; // MOVE L:$11, BA -> B=13579B, A=2468AC
+	prog[k[8:0]] = 24'h0D0128; k = k + 1; // send A1 -> expect 0x2468AC
+	prog[k[8:0]] = 24'h21AC00; k = k + 1; // MOVE B1, A1 -> expect 0x13579B
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+
+	// 3c) Undefined parallel ALU opcode (0x04) traps to $003E (ILLEGAL -> R4++)
+	prog[k[8:0]] = 24'h200004; k = k + 1; // undefined parallel ALU op 0x04 -> $003E
+	prog[k[8:0]] = 24'h000000; k = k + 1; // NOP (allow fast vector $003E to run)
+	prog[k[8:0]] = 24'h228C00; k = k + 1; // MOVE R4, A1 -> expect 0x000001
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+
 	// 4) AGU Modulo (M0=4) & Bit-Reversed (M1=0, N1=4)
 	prog[k[8:0]] = 24'h0504A0; k = k + 1; // MOVEC #4, M0
 	prog[k[8:0]] = 24'h302300; k = k + 1; // MOVE #$23, R0
@@ -379,13 +414,24 @@ initial begin
 	prog[k[8:0]] = 24'h05F421; k = k + 1; // MOVEC #$FFFF, M1
 	prog[k[8:0]] = 24'h00FFFF; k = k + 1;
 
-	// 5) Enable Host Command (IPL 3) + IRQB (IPL 2, edge) interrupts, then run interactive loop at $00B0
-	prog[k[8:0]] = 24'h08F4BF; k = k + 1; // MOVEP #$0C30, X:$FFFF (IPR: HI=3, IRQB=2 edge)
-	prog[k[8:0]] = 24'h000C30; k = k + 1;
+	// 5) Enable Host Command (IPL 3) + SCI (IPL 2) + IRQB (IPL 2, edge) interrupts,
+	//    test SCI Timer ($001C -> R5++), then run interactive loop at $0140
+	prog[k[8:0]] = 24'h08F4BF; k = k + 1; // MOVEP #$8C30, X:$FFFF (IPR: SCI=2, HI=3, IRQB=2 edge)
+	prog[k[8:0]] = 24'h008C30; k = k + 1;
+	prog[k[8:0]] = 24'h08F4B2; k = k + 1; // MOVEP #$0000, X:$FFF2 (SCCR: CD=0, SCP=0, internal -> 64 clks)
+	prog[k[8:0]] = 24'h000000; k = k + 1;
+	prog[k[8:0]] = 24'h08F4B0; k = k + 1; // MOVEP #$2000, X:$FFF0 (SCR: TMIE=1 -> vector $001C)
+	prog[k[8:0]] = 24'h002000; k = k + 1;
 	prog[k[8:0]] = 24'h08F4A8; k = k + 1; // MOVEP #$0004, X:$FFE8 (HCR: HCIE=1)
 	prog[k[8:0]] = 24'h000004; k = k + 1;
 	prog[k[8:0]] = 24'h00FCB8; k = k + 1; // ANDI #$FC, MR (I1:I0 = 0)
-	prog[k[8:0]] = 24'h0C0140; k = k + 1; // JMP $00B0
+	prog[k[8:0]] = 24'h0660A0; k = k + 1; // REP #96 (wait >= 1 SCI timer tick)
+	prog[k[8:0]] = 24'h000000; k = k + 1; // NOP
+	prog[k[8:0]] = 24'h08F4B0; k = k + 1; // MOVEP #$0000, X:$FFF0 (SCR: TMIE=0)
+	prog[k[8:0]] = 24'h000000; k = k + 1;
+	prog[k[8:0]] = 24'h22AC00; k = k + 1; // MOVE R5, A1 -> expect >= 1
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h0C0140; k = k + 1; // JMP $0140
 
 	// Interactive command loop at $00B0:
 	// Reads a count N from HRX; if N == 0x777777, tests Port C TXD + SSI;
@@ -415,11 +461,13 @@ initial begin
 	prog[k[8:0]] = 24'h000000; k = k + 1; // $00C2: NOP (LA of DO loop!)
 	prog[k[8:0]] = 24'h0C0140; k = k + 1; // $00C3: JMP $00B0
 
-	// $00C6: send R6 then R7
+	// $00C6: send R6, R7, and Y1
 	k = 32'h156;
 	prog[k[8:0]] = 24'h22CC00; k = k + 1; // MOVE R6, A1
 	prog[k[8:0]] = 24'h0D0128; k = k + 1;
 	prog[k[8:0]] = 24'h22EC00; k = k + 1; // MOVE R7, A1
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h20EC00; k = k + 1; // MOVE Y1, A1
 	prog[k[8:0]] = 24'h0D0128; k = k + 1;
 	prog[k[8:0]] = 24'h0C0140; k = k + 1;
 
@@ -489,8 +537,14 @@ initial begin
 	host_rx24_atomic(rxw); check(rxw == 24'h112233, "Linear P:$4100 overlaps upper-half X:$8100");
 	host_rx24_atomic(rxw); check(rxw == 24'hABCDEF, "48-bit L:$9000 dual external SRAM X1 -> Y1");
 	host_rx24_atomic(rxw); check(rxw == 24'h654321, "48-bit L:$9000 dual external SRAM X0 -> Y0");
+	host_rx24_atomic(rxw); check(rxw == 24'h7FFFFF, "MOVE A, L:$10 + MOVE L:$10, B limits X: to 0x7FFFFF");
+	host_rx24_atomic(rxw); check(rxw == 24'hFFFFFF, "MOVE A, L:$10 + MOVE L:$10, B saturates Y: to 0xFFFFFF");
+	host_rx24_atomic(rxw); check(rxw == 24'h2468AC, "MOVE AB, L:$11 + MOVE L:$11, BA swaps B -> A (0x2468AC)");
+	host_rx24_atomic(rxw); check(rxw == 24'h13579B, "MOVE AB, L:$11 + MOVE L:$11, BA swaps A -> B (0x13579B)");
+	host_rx24_atomic(rxw); check(rxw == 24'h000001, "Undefined parallel ALU op 0x04 traps to $003E (ILLEGAL)");
 	host_rx24_atomic(rxw); check(rxw == 24'h000021, "Modulo M0=4 ring buffer wraps $23+$3 -> $21");
 	host_rx24_atomic(rxw); check(rxw == 24'h000006, "Bit-reversed M1=0,N1=4 steps 0->4->2->6");
+	host_rx24_atomic(rxw); check(rxw >= 24'h000001, "SCI Timer divider fires vector $001C when SCR.TMIE=1");
 
 	// Clear HF0 and verify HREQ -> INT_DSP_L3 vs INT_DSP_L4 routing
 	host_wr8(3'd0, 8'h02); // TREQ=1 in PIO mode (HM=00), TXDE=1 -> HREQ=1!
@@ -512,9 +566,15 @@ initial begin
 	host_rd8(3'd1, b8);
 	check(!b8[7], "Fast Host Command auto-cleared CVR.HC");
 
-	host_wr8(3'd1, 8'h94); // HC=1, HV=0x14 (Long Interrupt JSR $0090 -> increments R6 -> 2, sends R6, RTI)
+	host_wr8(3'd1, 8'h94); // HC=1, HV=0x14 (Long Interrupt JSR $0130 -> increments R6 -> 2, sends R6, RTI)
 	host_rx24_atomic(rxw);
 	check(rxw == 24'h000002, "Long Host Command JSR+RTI incremented R6 to 2 and returned");
+
+	// Fast Host Command ($16 -> P:$002C) with a 2-word instruction at P:$002D..$002E
+	host_wr8(3'd1, 8'h96); // HC=1, HV=0x16 -> NOP at $002C, MOVE #$55AA77, Y1 at $002D..$002E
+	repeat (100) @(posedge clk);
+	host_rd8(3'd1, b8);
+	check(!b8[7], "2-word Fast Interrupt at irq_vec+1 auto-cleared CVR.HC and returned");
 
 	// 5. Test CHANNEL_DSP DMA:
 	//    (a) M2DEV 24-bit packed (4 words = 12 bytes) -> DSP DO loop adds 0x10 ->
@@ -552,12 +612,14 @@ initial begin
 	host_wr8(3'd0, 8'h00);                     // back to PIO mode
 	dma_csr_wr(8'h38);
 
-	// Check R6 (2) and R7 (2 IRQB pulses from 2 DMA block ends!)
+	// Check R6 (2), R7 (2 IRQB pulses from 2 DMA block ends), and Y1 (0x55AA77 from 2-word Fast IRQ!)
 	host_tx24_atomic(24'h666666);
 	host_rx24_atomic(rxw);
 	check(rxw == 24'h000002, "R6 == 2 preserved after DMA");
 	host_rx24_atomic(rxw);
 	check(rxw == 24'h000002, "SCR2_DSP_BLK_END pulsed DSP IRQB Fast Interrupt twice (R7 == 2)");
+	host_rx24_atomic(rxw);
+	check(rxw == 24'h55AA77, "2-word instruction at irq_vec+1 loaded Y1=0x55AA77 and exited int_in_vec");
 
 	// 6. Test Unpacked 24-bit DEV2M DMA (SCR2_DSP_UNPKD=1 -> {H, M, L, 0x00})
 	host_tx24_atomic(24'h000001);
@@ -585,6 +647,8 @@ initial begin
 	check(csr_b[4] && csr_b[3] && !csr_b[0], "Invalid DMA pointer reports BUSEXC|COMPLETE and disables channel");
 	host_wr8(3'd0, 8'h00);
 	dma_csr_wr(8'h38);
+	dma_csr_rd(csr_b);
+	check(!csr_b[4] && !csr_b[3], "DMA_RESET clears CSR_BUSEXC (bit 4) and CSR_COMPLETE");
 
 	// 8. Test Port C TXD -> INT_DSP_L4 + 44.1 kHz SSI TX & RX
 	bmap_hreq_en = 1'b0;
