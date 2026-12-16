@@ -364,8 +364,15 @@ initial begin
 	check((v & 8'h01) != 0 && v2 == 8'h90 && midi_clks >= 8200 && midi_clks <= 9800,
 	      "MIDI 31,250-baud byte (0x90) loopback & exact 320 us timing");
 
-	// Bit 7 falling-edge hard reset on 0x02018004
+	// Bit 7 falling-edge hard reset on 0x02018004, plus 32-bit write with
+	// bit 7=1 (0x0000009A while clksel=0x8A) must NOT fire a false reset!
 	wr_clk8(8'h8A);
+	wr_reg(2'd1, 8'h0c, 8'h33);
+	wr_clk32(32'h0000009A);
+	rd_clk8(v);
+	rd_reg(2'd1, 8'h0c, v2);
+	check(v == 8'h9A && v2 == 8'h33,
+	      "32-bit write 0x0000009A with clksel[7]=1 updates clksel without false clk_rst");
 	wr_clk8(8'h0A); // 1 -> 0 on bit 7 resets SCC (clears WR3/WR5/WR14)
 	rd_reg(2'd1, 8'h0f, v);
 	check(v == 8'hF8, "clock select bit-7 falling edge triggers SCC hardware reset");
@@ -501,6 +508,45 @@ initial begin
 	rd_dma_csr(csr_v);
 	check(int_scc_dma && (csr_v & 8'h19) == 8'h18,
 	      "CHANNEL_SCC BUSEXC fault on non-RAM DMA pointer");
+
+	// 7. Z8530 7E1 & 8O1 TX->RX parity generation across odd/even popcounts
+	wr_reg(2'd1, 8'h01, 8'h00);
+	wr_reg(2'd0, 8'h01, 8'h00);
+	// Configure A -> B external cross-wire for 7E1 (WR4=0x47: x16, 1 stop, even parity; WR3=0x41 7b RX; WR5=0xAA 7b TX)
+	for (i = 0; i < 2; i = i + 1) begin
+		wr_reg(i[1:0], 8'h04, 8'h47);
+		wr_reg(i[1:0], 8'h03, 8'h41);
+		wr_reg(i[1:0], 8'h05, 8'hAA);
+		wr8(i[1:0], 8'h30); // Error Reset command
+	end
+	wr8(2'd3, 8'h41); // 'A' (popcount 2 = even -> parity bit 0; MSB bit 7 ignored in 7-bit mode)
+	wr8(2'd3, 8'hC3); // 'C' | 0x80 (7-bit 'C' = 0x43, popcount 3 = odd -> parity bit 1!)
+	repeat (6000) @(posedge clk);
+	rd_reg(2'd0, 8'h01, v);  // RR1[4] = parity error
+	rd8(2'd2, v2);
+	check((v & 8'h10) == 8'h00 && v2 == 8'h41,
+	      "Z8530 7E1 TX parity: 'A' (0x41) received with zero RR1[4] parity error");
+	rd_reg(2'd0, 8'h01, v);
+	rd8(2'd2, v2);
+	check((v & 8'h10) == 8'h00 && v2 == 8'h43,
+	      "Z8530 7E1 TX parity: 'C'|0x80 (7-bit odd popcount) masks bit 7 and passes even parity");
+
+	// 8O1 (WR4=0x45: x16, 1 stop, odd parity; WR3=0xC1 8b RX; WR5=0xEA 8b TX)
+	for (i = 0; i < 2; i = i + 1) begin
+		wr_reg(i[1:0], 8'h04, 8'h45);
+		wr_reg(i[1:0], 8'h03, 8'hC1);
+		wr_reg(i[1:0], 8'h05, 8'hEA);
+		wr8(i[1:0], 8'h30);
+	end
+	wr8(2'd3, 8'h81); // popcount 2 (even -> odd parity bit = 1)
+	wr8(2'd3, 8'h07); // popcount 3 (odd  -> odd parity bit = 0)
+	repeat (6000) @(posedge clk);
+	rd_reg(2'd0, 8'h01, v); rd8(2'd2, v2);
+	check((v & 8'h10) == 8'h00 && v2 == 8'h81,
+	      "Z8530 8O1 TX parity: 0x81 (even popcount) passes odd parity check");
+	rd_reg(2'd0, 8'h01, v); rd8(2'd2, v2);
+	check((v & 8'h10) == 8'h00 && v2 == 8'h07,
+	      "Z8530 8O1 TX parity: 0x07 (odd popcount) passes odd parity check");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

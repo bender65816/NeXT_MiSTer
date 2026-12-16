@@ -142,6 +142,8 @@ end endgenerate
 // (matching IoMem_ReadBytePort() in Previous src/ioMem.c).
 //----------------------------------------------------------------------------
 reg  [7:0] clksel;
+reg  [1:0] clksel_pend;
+reg        clksel_hi_nz;
 reg        clk_rst;
 reg        scc_rst_n;
 
@@ -151,13 +153,36 @@ always @(posedge clk) begin
 	scc_rst_n <= !reset;
 	clk_rst   <= 1'b0;
 	if (reset) begin
-		clksel <= 8'h00;
+		clksel       <= 8'h00;
+		clksel_pend  <= 2'd0;
+		clksel_hi_nz <= 1'b0;
 	end else if (sel && addr2 && we) begin
 		if (!addr1) begin
-			if (be[1] && clksel[7] && !wdata[15]) clk_rst <= 1'b1;
-			clksel <= clk_wbyte;
+			if (be == 2'b11 && clk_wbyte == 8'h00) begin
+				// Defer all-zero upper 16-bit beat until lower beat of 32-bit write arrives
+				clksel_pend  <= 2'd3;
+				clksel_hi_nz <= 1'b0;
+			end else begin
+				clksel_pend  <= 2'd0;
+				clksel_hi_nz <= (be == 2'b11);
+				if (clksel[7] && !clk_wbyte[7]) clk_rst <= 1'b1;
+				clksel <= clk_wbyte;
+			end
 		end else begin
-			clksel <= clksel | clk_wbyte;
+			clksel_pend <= 2'd0;
+			if (!clksel_hi_nz) begin
+				if (clksel[7] && !clk_wbyte[7]) clk_rst <= 1'b1;
+				clksel <= clk_wbyte;
+			end else begin
+				clksel <= clksel | clk_wbyte;
+			end
+			clksel_hi_nz <= 1'b0;
+		end
+	end else if (clksel_pend != 2'd0) begin
+		clksel_pend <= clksel_pend - 2'd1;
+		if (clksel_pend == 2'd1) begin
+			if (clksel[7]) clk_rst <= 1'b1;
+			clksel <= 8'h00;
 		end
 	end
 end
