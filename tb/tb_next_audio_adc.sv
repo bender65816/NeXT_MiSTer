@@ -3,7 +3,7 @@ module tb_next_audio_adc;
 reg clk=0,reset=1;
 always #5 clk=~clk;
 wire [3:0] adc_bus;
-wire signed [15:0] pcm;
+wire signed [15:0] pcm, pcm_wb;
 reg [11:0] level=2048,shift=0;
 assign adc_bus[2]=shift[11];
 // ADC model: conversion captures the analog level, MSB first on SPI.
@@ -11,7 +11,7 @@ always @(posedge adc_bus[0]) shift=level;
 always @(negedge adc_bus[3]) shift={shift[10:0],1'b0};
 reg [1:0] boost=0;
 next_audio_adc #(.CLK_REAL_HZ(8000000)) dut(
- .clk(clk),.reset(reset),.boost(boost),.ADC_BUS(adc_bus),.audio_in(pcm));
+ .clk(clk),.reset(reset),.boost(boost),.ADC_BUS(adc_bus),.audio_in(pcm),.audio_in_wb(pcm_wb));
 task check(input bit ok,input string message);
  begin if(!ok)$fatal(1,"FAIL: %s (PCM=%0d)",message,pcm);else $display("PASS: %s",message);end
 endtask
@@ -32,6 +32,7 @@ initial begin
  check(pcm>6000 && pcm<8600,"ADC +6dB boost (>>>14) quadruples legacy level without clipping");
  boost=2'd3;level=4095;repeat(28000)@(negedge clk);
  check(pcm==16'sh7fff,"ADC +12dB boost (>>>13) saturates cleanly at +32767");
+ check(pcm_wb==16'sh7fff,"wideband 64kHz audio_in_wb tracks and saturates cleanly at +32767");
  $display("ALL PASS");$finish;
 end
 endmodule

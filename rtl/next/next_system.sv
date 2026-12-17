@@ -88,6 +88,7 @@ module next_system #(
 	input   [2:0] boot_sel,
 	input         verbose_boot,
 	input   [1:0] ram_cfg,        // 0 = 64MB, 1 = 32MB, 2 = 16MB, 3 = ROM auto-probe
+	input         dsp_ram96,      // 0 = 24KB (8Kx24), 1 = 96KB (32Kx24) external DSP SRAM
 	input  [32:0] ts_host,       // host clock from hps_io TIMESTAMP (see next_scr)
 
 	// persistent 32-byte NVRAM host load/save interface (SD slot 6)
@@ -186,6 +187,7 @@ module next_system #(
 	output reg signed [15:0] audio_l,
 	output reg signed [15:0] audio_r,
 	input signed [15:0] audio_in,
+	input signed [15:0] audio_in_wb,
 
 	// ethernet frame bridge (next_enet_bridge in the emu top)
 	output        btx_req,
@@ -1656,8 +1658,8 @@ next_cd_audio #(.CLK_HZ(CLK_REAL_HZ)) cd_audio
 reg cd_mounted = 0;
 always @(posedge clk) if (img_mounted[3]) cd_mounted <= (img_size != 0);
 
-// Motorola DSP56001 + Host Port + CHANNEL_DSP DMA + 24 KB (8Kx24) external SRAM
-next_dsp56001 #(.CLK_REAL_HZ(CLK_REAL_HZ), .EXT_AW(13)) dsp
+// Motorola DSP56001 + Host Port + CHANNEL_DSP DMA + 24/96 KB (32Kx24) external SRAM
+next_dsp56001 #(.CLK_REAL_HZ(CLK_REAL_HZ), .EXT_AW(15)) dsp
 (
 	.clk(clk),
 	.reset(dev_reset),
@@ -1676,6 +1678,7 @@ next_dsp56001 #(.CLK_REAL_HZ(CLK_REAL_HZ), .EXT_AW(13)) dsp
 	.scr2_dsp_mode(~scr2_0[4:3]),
 	.scr2_dsp_int_en(scr2_3[6]),
 	.scr2_dsp_mem_dis(scr2_3[5]),
+	.dsp_ram96(dsp_ram96),
 	.bmap_hreq_en(bmap_dsp_hreq_en),
 	.bmap_txdn_en(bmap_dsp_txdn_en),
 	.m_req(ds_m_req),
@@ -1686,7 +1689,7 @@ next_dsp56001 #(.CLK_REAL_HZ(CLK_REAL_HZ), .EXT_AW(13)) dsp
 	.m_dout(ram_dout),
 	.m_ack(ds_m_ack),
 	.m_err(ds_m_err),
-	.audio_in(audio_in),
+	.audio_in(audio_in_wb),
 	.ssi_audio_l(dsp_ssi_l),
 	.ssi_audio_r(dsp_ssi_r),
 	.int_dsp_l3(int_dsp_l3),

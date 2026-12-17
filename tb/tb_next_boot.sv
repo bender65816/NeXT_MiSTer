@@ -118,6 +118,7 @@ next_system #(
 	.boot_sel(bootfd ? 3'd2 : bootcd ? 3'd6 : bootsd ? 3'd1 : 3'd0),
 	.verbose_boot(1'b0),
 	.ram_cfg(2'd3),
+	.dsp_ram96(1'b1),
 	.ts_host(ts_host),
 	.nv_active(1'b0), .nv_addr(5'd0), .nv_wdata(8'd0), .nv_we(1'b0),
 	.nv_rdata(), .nv_loaded(1'b0), .nv_dirty(),
@@ -171,6 +172,7 @@ next_system #(
 	.led(led),
 	.audio_l(), .audio_r(),
 	.audio_in(16'sd0),
+	.audio_in_wb(16'sd0),
 
 	.btx_req(btx_req), .btx_len(btx_len), .btx_addr(btx_addr), .btx_rd(btx_rd),
 	.btx_q(btx_q), .btx_ack(btx_ack), .btx_done(btx_done),

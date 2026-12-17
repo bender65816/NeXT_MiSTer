@@ -77,6 +77,7 @@ localparam CONF_STR = {
 	"-;",
 	"O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"O[4:3],Memory,64MB,32MB,16MB;",
+	"O[15],DSP memory,24KB,96KB;",
 	"O[54:52],Network,Off,eth0,eth1,macvlan,tap0;",
 	"O[58],Ethernet cable,Connected,Disconnected;",
 	"O[65:64],Audio input,Silence,ADC 0dB,ADC +6dB,ADC +12dB;",
@@ -352,16 +353,17 @@ end
 
 // Codec sound input (CHANNEL_SOUNDIN 0x80 + LTC2308 ADC 321-tap M10K FIR) is
 // enabled by default; define NEXT_NO_SND_IN=1 only for stripped area builds.
-wire signed [15:0] adc_audio_in;
+wire signed [15:0] adc_audio_in, adc_audio_in_wb;
 `ifdef NEXT_NO_SND_IN
 localparam SND_IN_EN = 0;
-assign adc_audio_in = 16'sd0;
+assign adc_audio_in    = 16'sd0;
+assign adc_audio_in_wb = 16'sd0;
 `else
 localparam SND_IN_EN = 1;
 next_audio_adc #(.CLK_REAL_HZ(28000000)) adc_input
 (
 	.clk(clk_sys), .reset(reset), .boost(status[65:64]),
-	.ADC_BUS(ADC_BUS), .audio_in(adc_audio_in)
+	.ADC_BUS(ADC_BUS), .audio_in(adc_audio_in), .audio_in_wb(adc_audio_in_wb)
 );
 `endif
 
@@ -452,6 +454,7 @@ next_system #(
 	.boot_sel(status[57:55]),
 	.verbose_boot(status[60]),
 	.ram_cfg(ram_cfg_r),
+	.dsp_ram96(status[15]),
 	.ts_host(TIMESTAMP),
 	.nv_active(nv_busy),
 	.nv_addr(sd_buff_addr[4:0]),
@@ -528,6 +531,7 @@ next_system #(
 
 	.led(led),
 	.audio_in((|status[65:64]) ? adc_audio_in : 16'sd0),
+	.audio_in_wb((|status[65:64]) ? adc_audio_in_wb : 16'sd0),
 	.audio_l(audio_l),
 	.audio_r(audio_r),
 

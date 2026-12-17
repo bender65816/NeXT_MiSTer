@@ -16,7 +16,8 @@ module next_audio_adc #(
 	input                    reset,
 	input              [1:0] boost,
 	inout              [3:0] ADC_BUS,
-	output reg signed [15:0] audio_in
+	output reg signed [15:0] audio_in,
+	output reg signed [15:0] audio_in_wb
 );
 
 wire [11:0] raw;
@@ -35,6 +36,8 @@ reg signed [24:0] bias;
 wire signed [24:0] raw_fixed  = $signed({1'b0, raw, 12'd0});
 wire signed [24:0] bias_error = raw_fixed - bias;
 wire signed [12:0] centered   = $signed({1'b0, raw}) - $signed({1'b0, bias[23:12]});
+reg  signed [12:0] prev_centered;
+wire signed [13:0] wb_sum     = {centered[12], centered} + {prev_centered[12], prev_centered};
 
 reg         [2:0] count;
 reg         [8:0] write_pos, filled, base, available, tap;
@@ -117,6 +120,21 @@ function automatic signed [15:0] pcm_clip(input signed [39:0] value, input [1:0]
 	end
 endfunction
 
+function automatic signed [15:0] wb_clip(input signed [13:0] wbs, input [1:0] gain_sel);
+	reg signed [18:0] scaled;
+	begin
+		case (gain_sel)
+			2'd0: scaled = $signed({{3{wbs[13]}}, wbs, 2'b00});
+			2'd1: scaled = $signed({{2{wbs[13]}}, wbs, 3'b000});
+			2'd2: scaled = $signed({wbs[13],      wbs, 4'b0000});
+			2'd3: scaled = $signed({              wbs, 5'b00000});
+		endcase
+		if (scaled > 19'sd32767) wb_clip = 16'sh7fff;
+		else if (scaled < -19'sd32768) wb_clip = 16'sh8000;
+		else wb_clip = scaled[15:0];
+	end
+endfunction
+
 /* verilator lint_off UNUSEDSIGNAL */
 wire [8:0] coef_idx = (tap > 9'd160) ? (9'd320 - tap) : tap;
 /* verilator lint_on UNUSEDSIGNAL */
@@ -140,6 +158,7 @@ always @(posedge clk) begin
 		write_pos <= 0; filled <= 0; base <= 0; available <= 0; tap <= 0;
 		busy <= 0; read_valid <= 0; read_last <= 0; read_present <= 0;
 		product_valid <= 0; acc_clear <= 1'b1; audio_in <= 0;
+		prev_centered <= 0; audio_in_wb <= 0;
 	end else begin
 		sync_d        <= raw_sync;
 		read_valid    <= busy;
@@ -163,6 +182,8 @@ always @(posedge clk) begin
 			else if (!have_bias) begin bias <= raw_fixed; have_bias <= 1'b1; end
 			else begin
 				bias <= bias + (bias_error >>> 10);
+				prev_centered <= centered;
+				audio_in_wb   <= wb_clip(wb_sum, boost);
 				history[write_pos] <= centered;
 				write_pos <= write_pos + 9'd1;
 				if (filled < 9'd321) filled <= filled + 9'd1;
