@@ -119,6 +119,7 @@ reg  [1:0] present_v = 2'b00; // an image is mounted
 reg  [1:0] connected_v = 2'b01;
 reg  [1:0] readonly_v = 2'b00;
 reg  [1:0] spinning_v = 2'b00;
+reg  [1:0] dskchg_v   = 2'b11;
 reg  [7:0] spt_v [0:1];      // sectors per track, from the image size
 
 wire        ds        = dor[0];          // DOR drive select
@@ -174,7 +175,7 @@ function rate_ok;
 		          ((spt_v[d] == 8'd36) && (ccr[1:0] == 2'b11));
 	end
 endfunction
-wire [7:0] dir = present ? 8'h00 : 8'h80;  // disk change when empty
+wire [7:0] dir = (!present || dskchg_v[ds]) ? 8'h80 : 8'h00;  // sticky 82077 DSKCHG
 
 //----------------------------------------------------------------------------
 // command and result FIFO
@@ -250,6 +251,7 @@ assign rdata = {`FLP_READ(a_even), `FLP_READ(a_odd)};
 reg  [7:0] sbuf [0:1023];
 reg  [7:0] sbuf_q;
 reg        sd_rd_act;
+reg        sd_abort_wait;
 
 localparam E_SEEKINT = 4'd11;   // a seek in progress, drive busy
 localparam E_IDLE  = 4'd0,  E_EXEC   = 4'd1,  E_RESULT = 4'd2,
@@ -263,8 +265,8 @@ localparam E_IDLE  = 4'd0,  E_EXEC   = 4'd1,  E_RESULT = 4'd2,
 // final byte after sd_ack falls.  sd_rd_act is ownership latched from this
 // drive's ack, so it admits that tail without accepting another slot's data.
 wire        in_sd_read = ((est == E_RD_GO) || (est == E_RD_ACK)) &&
-                         (sd_rd_act || sd_ack);
-wire        in_sd  = (sd_rd_act | sd_rd | sd_wr | sd_ack);
+                         (sd_rd_act || (sd_ack && sd_rd));
+wire        in_sd  = (sd_rd_act | sd_rd | sd_wr | sd_ack | sd_abort_wait);
 wire  [9:0] s_addr = in_sd ? {1'b0, sd_buff_addr} : buf_addr;
 wire        s_we   = in_sd ? (sd_buff_wr & in_sd_read) : buf_we;
 wire  [7:0] s_wd   = in_sd ? sd_buff_dout : buf_wdata;
@@ -360,6 +362,7 @@ task automatic controller_reset;
 		cmd_want <= 0; cmd_got <= 0; cmd_phase <= 0;
 		res_size <= 0;
 		est <= E_IDLE;
+		if (sd_ack) sd_abort_wait <= 1'b1;
 		sd_rd <= 0; sd_wr <= 0; sd_rd_act <= 0;
 		dma_req_r <= 0; dma_wr_r <= 0;
 		sec_left <= 0;
@@ -412,6 +415,7 @@ always @(posedge clk) begin : flp_seq
 		cmd <= 0; cmd_want <= 0; cmd_got <= 0; cmd_phase <= 0;
 		res_size <= 0;
 		est <= E_IDLE;
+		sd_abort_wait <= sd_ack;
 		sd_rd <= 0; sd_wr <= 0; sd_rd_act <= 0;
 		sec_left <= 0; is_write <= 0;
 		format_mode <= 0; fmt_fill <= 8'h00; zero_pos <= 0;
@@ -421,6 +425,7 @@ always @(posedge clk) begin : flp_seq
 	end
 	else begin
 		tickcnt <= tick ? 1'd0 : tickcnt + 1'd1;
+		if (sd_abort_wait && !sd_ack) sd_abort_wait <= 1'b0;
 
 		//------------------------------------------------------------
 		// medium
@@ -432,6 +437,7 @@ always @(posedge clk) begin : flp_seq
 					ctrl_st[1:0] <= img_media;
 				end
 				present_v[i]   <= img_valid;
+				dskchg_v[i]    <= 1'b1;
 				readonly_v[i]  <= img_valid && img_readonly;
 				spt_v[i]       <= img_spt;
 				blocksize_v[i] <= img_valid ? 3'd2 : 3'd0;
@@ -482,15 +488,17 @@ always @(posedge clk) begin : flp_seq
 				est <= E_XFER;
 			end
 			else begin
-				sd_rd <= 1;
 				est <= E_RD_GO;
 			end
 		end
 
-		E_RD_GO: if (sd_ack) begin
-			sd_rd <= 0;
-			sd_rd_act <= 1;
-			est <= E_RD_ACK;
+		E_RD_GO: begin
+			if (sd_ack && sd_rd) begin
+				sd_rd <= 0;
+				sd_rd_act <= 1;
+				est <= E_RD_ACK;
+			end
+			else if (!sd_abort_wait) sd_rd <= 1;
 		end
 
 		E_RD_ACK: if (!sd_ack) begin
@@ -544,13 +552,11 @@ always @(posedge clk) begin : flp_seq
 				sd_wr <= 0;
 				est <= E_NEXT;
 			end
-			else begin
-				sd_wr <= 1;
-				if (sd_ack) begin
-					sd_wr <= 0;
-					est <= E_WR_ACK;
-				end
+			else if (sd_ack && sd_wr) begin
+				sd_wr <= 0;
+				est <= E_WR_ACK;
 			end
+			else if (!sd_abort_wait) sd_wr <= 1;
 		end
 
 		E_WR_ACK: if (!sd_ack) est <= E_NEXT;
@@ -645,6 +651,7 @@ always @(posedge clk) begin : flp_seq
 				end
 				if (ve[7]) begin
 					present_v[eject_d] <= 0;
+					dskchg_v[eject_d] <= 1'b1;
 					readonly_v[eject_d] <= 0;
 					spt_v[eject_d] <= 0;
 					blocksize_v[eject_d] <= 0;
@@ -728,6 +735,7 @@ always @(posedge clk) begin : flp_seq
 						5'h07: begin // recalibrate
 							if (drv_connected[v[0]]) begin
 								io_ds <= v[0];
+								if (present_v[v[0]]) dskchg_v[v[0]] <= 1'b0;
 								cyl_v[v[0]] <= 0;
 								pcn_v[v[0]] <= 0;
 								st0 <= IC_NORMAL | ST0_SE;
@@ -741,6 +749,7 @@ always @(posedge clk) begin : flp_seq
 						end
 						5'h0F: begin // seek
 							io_ds <= cmd_data[0][0];
+							if (present_v[cmd_data[0][0]]) dskchg_v[cmd_data[0][0]] <= 1'b0;
 							cyl_v[cmd_data[0][0]] <= v;
 							pcn_v[cmd_data[0][0]] <= v;
 							head_v[cmd_data[0][0]] <= cmd_data[0][2];
@@ -792,6 +801,7 @@ always @(posedge clk) begin : flp_seq
 							head_v[d] <= cmd_data[0][2];
 							sector_v[d] <= cmd_data[3];
 							if (eis) begin
+								if (present_v[d] && cyl_v[d] != cmd_data[1]) dskchg_v[d] <= 1'b0;
 								cyl_v[d] <= cmd_data[1];
 								pcn_v[d] <= cmd_data[1];
 							end

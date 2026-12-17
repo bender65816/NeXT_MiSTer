@@ -275,7 +275,7 @@ assign accepted = (fst == F_ADDX) || (fst == F_MULT) ||
                   (fst == F_DIVL) || (fst == F_SQRTL) ||
                   (fst == F_NORM2) || (fst == F_ROUND);
 
-reg  [2:0] r_fmt, r_dst;
+reg  [2:0] r_class, r_fmt, r_dst;
 reg        r_ae7;           // accrued-IOP before this instruction (fault backout)
 reg        r_unimp;         // memory-source software op using normal converter
 reg        r_resume;        // normalized BUSY operands bypass datatype retraps
@@ -642,7 +642,7 @@ always @(posedge clk) begin
 		sh_dst <= 0; sh_dtag <= 0;
 		wb_s <= 0; wb_e <= 0; wb_m <= 0; wb_grs <= 0;
 		dout <= 0;
-		r_fmt <= 0; r_dst <= 0; r_op <= 0; r_din <= 0;
+		r_class <= 0; r_fmt <= 0; r_dst <= 0; r_op <= 0; r_din <= 0;
 		r_ae7 <= 0;
 		r_unimp <= 0; r_stag <= 0; r_resume <= 0;
 		a_s <= 0; a_e <= 0; a_m <= 0; a_t <= 0;
@@ -843,6 +843,7 @@ always @(posedge clk) begin
 				// the FPU at all (classified in the core).
 				if (!(op_class == 3'b010 && src_fmt == 3'd7))
 					fpsr[15:8] <= 8'd0;
+				r_class <= op_class;
 				r_fmt <= src_fmt;
 				r_ae7 <= fpsr[7];
 				r_dst <= dst_r;
@@ -931,6 +932,7 @@ always @(posedge clk) begin
 						    1'b0, 1'b0);
 					end
 					else begin
+					r_stag <= frame_tag_x(fr_src_e, fr_src_m);
 					{a_s, a_e, a_m, a_t} <=
 						unpack_x(fr_src_s, fr_src_e, fr_src_m);
 					fst <= F_EXEC;
@@ -1337,12 +1339,12 @@ always @(posedge clk) begin
 			F_EXEC: begin
 				// operand shadow for a possible deferred-exception frame
 				if (!r_resume) begin
-					sh_cmd  <= {3'b010, r_fmt, r_dst, r_op};
+					sh_cmd  <= {r_class, r_fmt, r_dst, r_op};
 					sh_src  <= {a_s, a_e[14:0], 16'd0, a_m};
 					sh_stag <= r_stag;
 				end
 				if (r_unimp) begin
-					capture_unimp({3'b010, r_fmt, r_dst, r_op},
+					capture_unimp({r_class, r_fmt, r_dst, r_op},
 					               {a_s, a_e[14:0], 16'd0, a_m}, r_stag,
 					               sh_dst, sh_dtag);
 					r_unimp <= 0;
@@ -1356,7 +1358,7 @@ always @(posedge clk) begin
 				else if (!r_resume && r_op == 7'h38 &&
 				    unsupported_x(b_e[14:0], b_m)) begin
 					unsupp <= 1;
-					capture_datatype({3'b010, r_fmt, r_dst, r_op},
+					capture_datatype({r_class, r_fmt, r_dst, r_op},
 					    {a_s, a_e[14:0], 16'd0, a_m}, r_stag,
 					    sh_dst, sh_dtag,
 					    1'b0, 1'b0);
@@ -1406,11 +1408,8 @@ always @(posedge clk) begin
 
 			F_BIN: begin : f_bin
 				reg        s_a;
-				if (!r_resume) begin
-					sh_cmd  <= {3'b010, r_fmt, r_dst, r_op};
-					sh_src  <= {a_s, a_e[14:0], 16'd0, a_m};
-					sh_stag <= r_stag;
-				end
+				// sh_cmd / sh_src / sh_stag were captured on F_EXEC entry before
+				// source-SNaN quieting, preserving the unquieted SNaN in ETEMP.
 				// FSUB family: fold the source sign
 				s_a = (op_kind == 4'd1 &&
 				       (r_op == 7'h28 || r_op == 7'h68 || r_op == 7'h6C))
@@ -1424,8 +1423,8 @@ always @(posedge clk) begin
 					fpsr[14] <= 0;
 					fpsr[7]  <= r_ae7;
 					unsupp <= 1;
-					capture_datatype({3'b010, r_fmt, r_dst, r_op},
-					    {a_s, a_e[14:0], 16'd0, a_m}, r_stag,
+					capture_datatype(sh_cmd,
+					    sh_src, sh_stag,
 					    sh_dst, sh_dtag,
 					    1'b0, 1'b0);
 					fst <= F_IDLE;

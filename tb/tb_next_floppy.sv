@@ -911,6 +911,17 @@ initial begin
 	check(v == 8'h44, "Multi-Track completion ST0 reports Head 1 (0x44)");
 	for (i = 0; i < 6; i = i + 1) rd8(4'h5, v);
 
+	// Sticky 82077 DIR[7] DSKCHG: set on disk mount/swap, cleared by SEEK
+	img_mounted = 2'b01; @(posedge clk); img_mounted = 2'b00;
+	repeat (4) @(posedge clk);
+	rd8(4'h7, v);
+	check(v == 8'h80, "DIR[7] DSKCHG latches high across media mount/swap before head step");
+	wr8(4'h5, 8'h0F); wr8(4'h5, 8'h00); wr8(4'h5, 8'd1);
+	repeat (400) @(posedge clk);
+	wr8(4'h5, 8'h08); rd8(4'h5, v); rd8(4'h5, v);
+	rd8(4'h7, v);
+	check(v == 8'h00, "SEEK clears sticky DIR[7] DSKCHG while disk is present");
+
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);
 	$finish;

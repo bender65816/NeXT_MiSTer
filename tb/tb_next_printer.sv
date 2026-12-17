@@ -249,6 +249,22 @@ initial begin
 	check(!dut.d_csr[0] && dut.d_csr[3] && dut.d_csr[4],
 	      "rejected printer DMA completes with BUSEXC and disables the channel");
 
+	// INITBUF and stopped SETSUPDATE|CLRCOMPLETE preserve COMPLETE
+	csr_cmd(8'h20);                    // INITBUF
+	csr_cmd(8'h0A);                    // SETSUPDATE | CLRCOMPLETE while ENABLE=0
+	repeat (2) @(posedge clk);
+	check(int_printer_dma && dut.d_csr[3] && dut.d_csr[1] && !dut.d_csr[0],
+	      "printer INITBUF & stopped SETSUPDATE|CLRCOMPLETE preserve COMPLETE");
+
+	// Misaligned SETENABLE|CLRCOMPLETE keeps COMPLETE|BUSEXC
+	csr_cmd(8'h10);
+	ptr_wr32(4'h0, 32'h04002002);
+	ptr_wr32(4'h4, 32'h04002040);
+	csr_cmd(8'h09);                    // SETENABLE | CLRCOMPLETE
+	repeat (2) @(posedge clk);
+	check(int_printer_dma && dut.d_csr[3] && dut.d_csr[4] && !dut.d_csr[0],
+	      "misaligned printer SETENABLE|CLRCOMPLETE retains COMPLETE|BUSEXC");
+
 	if (errors == 0) $display("ALL PASS");
 	else             $fatal(1, "%0d FAILURES", errors);
 	$finish;

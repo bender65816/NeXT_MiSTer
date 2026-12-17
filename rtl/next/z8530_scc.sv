@@ -223,7 +223,7 @@ always @(posedge clk or negedge reset_n) begin
         synca_sync  <= 3'b111;
         syncb_sync  <= 3'b111;
     end else begin
-        if (pclk_en) begin
+        if (SINGLE_CLOCK != 0 || pclk_en) begin
             rxca_sync_s <= {rxca_sync_s[1:0], rxca};
             txca_sync_s <= {txca_sync_s[1:0], txca};
             rxcb_sync_s <= {rxcb_sync_s[1:0], rxcb};
@@ -244,10 +244,11 @@ always @(posedge clk or negedge reset_n) begin
     end
 end
 
-wire rxca_tick = pclk_en && (rxca_sync_s[2:1] == 2'b01);
-wire txca_tick = pclk_en && (txca_sync_s[2:1] == 2'b01);
-wire rxcb_tick = pclk_en && (rxcb_sync_s[2:1] == 2'b01);
-wire txcb_tick = pclk_en && (txcb_sync_s[2:1] == 2'b01);
+wire trxc_sample_en = (SINGLE_CLOCK != 0) ? 1'b1 : pclk_en;
+wire rxca_tick = trxc_sample_en && (rxca_sync_s[2:1] == 2'b01);
+wire txca_tick = trxc_sample_en && (txca_sync_s[2:1] == 2'b01);
+wire rxcb_tick = trxc_sample_en && (rxcb_sync_s[2:1] == 2'b01);
+wire txcb_tick = trxc_sample_en && (txcb_sync_s[2:1] == 2'b01);
 
 //----------------------------------------------------------------------------
 // Baud Rate Generators: baud = f_src / (2 * (TC + 2) * ClockMode)
@@ -942,7 +943,7 @@ end
 //----------------------------------------------------------------------------
 assign rr0_a = {
     break_a_s,
-    1'b0,                  // TX Underrun/EOM (SDLC)
+    (wr4_a[5:4] != 2'b10), // TX Underrun/EOM (1 in Async/Sync, SDLC-only clear)
     ~ctsa_sync[2],
     ~synca_sync[2],
     ~dcda_sync[2],
@@ -953,7 +954,7 @@ assign rr0_a = {
 
 assign rr0_b = {
     break_b_s,
-    1'b0,
+    (wr4_b[5:4] != 2'b10),
     ~ctsb_sync[2],
     ~syncb_sync[2],
     ~dcdb_sync[2],
@@ -1015,8 +1016,8 @@ assign rr3_a = (IP_DATASHEET != 0) ? {
 
 assign rr8_a  = rx_fifo_rdata_a;
 assign rr8_b  = rx_fifo_rdata_b;
-assign rr10_a = {6'b0, wr14_a[4] & tx_active_a, 1'b0};
-assign rr10_b = {6'b0, wr14_b[4] & tx_active_b, 1'b0};
+assign rr10_a = {3'b0, wr10_a[2] & tx_active_a, 2'b0, wr10_a[2], 1'b0};
+assign rr10_b = {3'b0, wr10_b[2] & tx_active_b, 2'b0, wr10_b[2], 1'b0};
 assign rr12_a = wr12_a;
 assign rr12_b = wr12_b;
 assign rr13_a = wr13_a;
@@ -1087,12 +1088,12 @@ always @(posedge clk or negedge reset_n) begin
             rx_int_pend_b <= 1'b0;
 
         if (IP_DATASHEET != 0) begin
-            if (tx_byte_grab_a && wr1_a[1])
+            if (tx_byte_grab_a)
                 tx_int_pend_a <= 1'b1;
             else if (reset_tx_int_cmd_a || tx_fifo_wen_a)
                 tx_int_pend_a <= 1'b0;
 
-            if (tx_byte_grab_b && wr1_b[1])
+            if (tx_byte_grab_b)
                 tx_int_pend_b <= 1'b1;
             else if (reset_tx_int_cmd_b || tx_fifo_wen_b)
                 tx_int_pend_b <= 1'b0;

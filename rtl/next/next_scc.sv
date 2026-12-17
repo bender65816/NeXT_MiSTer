@@ -426,10 +426,10 @@ always @(posedge clk) begin
 					m_req <= 1'b0;
 					dst   <= D_IDLE;
 				end
-				if (csr_or[5]) d_csr[3] <= 1'b0;   // DMA_INITBUF (0x20)
 				if (csr_or[1]) d_csr[1] <= 1'b1;   // DMA_SETSUPDATE (0x02)
 				if (csr_or[0]) d_csr[0] <= 1'b1;   // DMA_SETENABLE (0x01)
-				if (csr_or[3]) d_csr[3] <= 1'b0;   // DMA_CLRCOMPLETE (0x08)
+				if (csr_or[3] && !(csr_or[1] && !d_csr[0] && !csr_or[0]))
+					d_csr[3] <= 1'b0;              // DMA_CLRCOMPLETE (0x08)
 			end
 		end
 

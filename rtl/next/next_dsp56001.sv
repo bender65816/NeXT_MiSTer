@@ -187,9 +187,6 @@ reg [15:0] ssh, ssl;
 (* ramstyle = "M10K, no_rw_check" *) reg [3:0][7:0] stack_ram [0:15];
 reg [31:0] stk_q;
 reg  [3:0] stk_ridx_q;
-reg        stk_h_we, stk_l_we;
-reg [15:0] stk_h_wd, stk_l_wd;
-reg  [3:0] stk_wa;
 reg [15:1] stk_h_valid, stk_l_valid;
 reg  [1:0] stk2_mode;
 reg        stk2_rdy;
@@ -1718,7 +1715,9 @@ always @(posedge clk) begin : main_seq
 	reg [15:0] r_mem_wd, n_mem_wd, m_mem_wd;
 	reg  [5:0] rw_dst;
 	reg        stk_push, stk_pop, stk_pop_do;
-	reg [15:0] stk_ph, stk_pl;
+	reg        stk_h_we, stk_l_we;
+	reg  [3:0] stk_wa;
+	reg [15:0] stk_ph, stk_pl, stk_h_wd, stk_l_wd;
 	reg [31:0] d_next_p1;
 
 	h_tx_commit     = 1'b0;
@@ -2372,7 +2371,7 @@ always @(posedge clk) begin : main_seq
 										24'h000000: ; // NOP
 										24'h000004: begin // RTI
 											pc_jumped = 1'b1;
-											sr        <= ssl;
+											sr        <= ssl & 16'hAF7F;
 											stk_pop   = 1'b1;
 										end
 										24'h000005: pend_illegal <= 1'b1; // ILLEGAL
@@ -2418,8 +2417,8 @@ always @(posedge clk) begin : main_seq
 								end
 								else if (!ir[16] && ir[7:5] == 3'b111) begin // ORI
 									case (ir[1:0])
-										2'd0: sr[15:8] <= sr[15:8] | ir[15:8];
-										2'd1: sr[7:0]  <= sr[7:0]  | ir[15:8];
+										2'd0: sr[15:8] <= (sr[15:8] | ir[15:8]) & 8'hAF;
+										2'd1: sr[7:0]  <= (sr[7:0]  | ir[15:8]) & 8'h7F;
 										2'd2: begin omr <= omr | ir[15:8]; mode_wait <= 2'd3; end
 										default: ;
 									endcase
@@ -2464,7 +2463,7 @@ always @(posedge clk) begin : main_seq
 									r_dst  = ir[15] ? ir[5:0]  : ir[13:8];
 									if (!ir[15] && r_src == REG_SSH && r_dst != REG_SP && r_dst != REG_SSH)
 										stk_pop = 1'b1;
-									rw_en  = 1'b1;
+									rw_en  = !(!ir[15] && r_src == REG_SSH && r_dst == REG_SSH);
 									rw_ind = 1'b1;
 									rw_dst = r_dst;
 								end
@@ -2627,9 +2626,10 @@ always @(posedge clk) begin : main_seq
 							go_stk2   = 1'b1;
 						end
 						else if (rw_dst == REG_SSL) begin
-							stk_l_we = (sp[3:0] != 4'd0);
-							stk_wa   = sp[3:0];
+							stk_wa   = stk_pop ? sp_dec1[3:0] : sp[3:0];
+							stk_l_we = (stk_wa != 4'd0);
 							stk_l_wd = mv_data[15:0];
+							if (stk_pop) ssl <= (stk_wa == 4'd0) ? 16'd0 : mv_data[15:0];
 						end
 						if (!rw_ind) begin
 							if (rw_dst[5:3] == 3'b010)      r_mem_we = 1'b1;
@@ -2794,7 +2794,7 @@ always @(posedge clk) begin : main_seq
 				if (!sp[4] && sp_dec1[4]) pend_stk_err <= 1'b1;
 				sp  <= {(sp[5] | sp_dec1[4]), (sp[4] | sp_dec1[4]), sp_dec1[3:0]};
 				ssh <= stk_rh;
-				ssl <= stk_rl;
+				if (!(rw_en && rw_dst == REG_SSL)) ssl <= stk_rl;
 				if (stk_pop_do) begin
 					la <= stk_rh;
 					lc <= stk_rl;
@@ -2901,18 +2901,16 @@ always @(posedge clk) begin : main_seq
 			if (m_mem_we) begin m_pwa <= m_mem_wa; m_pwd <= m_mem_wd; end
 		end
 	end
-end
 
-wire stk_ram_h_we = !reset && scr2_dsp_reset_n && stk_h_we;
-wire stk_ram_l_we = !reset && scr2_dsp_reset_n && stk_l_we;
-always @(posedge clk) begin
-	if (stk_ram_h_we) begin
-		stack_ram[stk_wa][3] <= stk_h_wd[15:8];
-		stack_ram[stk_wa][2] <= stk_h_wd[7:0];
-	end
-	if (stk_ram_l_we) begin
-		stack_ram[stk_wa][1] <= stk_l_wd[15:8];
-		stack_ram[stk_wa][0] <= stk_l_wd[7:0];
+	if (!reset && scr2_dsp_reset_n) begin
+		if (stk_h_we) begin
+			stack_ram[stk_wa][3] <= stk_h_wd[15:8];
+			stack_ram[stk_wa][2] <= stk_h_wd[7:0];
+		end
+		if (stk_l_we) begin
+			stack_ram[stk_wa][1] <= stk_l_wd[15:8];
+			stack_ram[stk_wa][0] <= stk_l_wd[7:0];
+		end
 	end
 	stk_q <= stack_ram[stk_ridx];
 end
