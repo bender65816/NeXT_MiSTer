@@ -57,6 +57,7 @@ module next_scr #(
 	// the battery-backed NVRAM untouched.
 	input   [2:0] boot_sel,
 	input         verbose_boot,
+	input   [1:0] ram_cfg,            // 0 = 64 MB (4x16MB), 1 = 32 MB (2x16MB), 2/3 = 16 MB (1x16MB)
 	input         floppy_mounted,
 	input   [2:0] sd_lower_mounted,   // SCSI disks at targets 0-2, below the CD-ROM
 
@@ -307,11 +308,16 @@ end
 reg boot_init = 1'b1;
 reg nv_blank_init = 1'b0;
 reg ck_blank = 1'b0;
+reg [1:0] ck_ram_cfg = 2'd0;
+wire [15:0] ck_simm_word = (ck_ram_cfg == 2'd0) ? 16'hFB6D :
+                           (ck_ram_cfg == 2'd1) ? 16'h302D :
+                           (ck_ram_cfg == 2'd2) ? 16'h1005 : 16'h0000;
 
 wire       rtc_nvram_we = !reset && !(scr2_we && addr1 && be[1] && !w_scr2_2[0]) &&
                           rtc_step && (next_phase == 5'd16) && rtc_is_write && !rtc_is_clock;
 wire       ck_active    = ck_run && !(boot_init || config_reset) && !nv_we;
 wire       ck_is_ovw    = (ck_blank && (ck_idx < 6'd18)) ||
+                          (!nv_loaded && (ck_ram_cfg != 2'd3) && ((ck_idx == 6'd10) || (ck_idx == 6'd11))) ||
                           (!force_4b && !nv_loaded && (ck_idx == 6'd14)) ||
                           ((ck_idx >= 6'd18) && (ck_idx < 6'd30));
 // Toggle VERBOSE_POT (bit 3 = 0x08) on top of the ROM's quiet POST default (0x11).
@@ -320,6 +326,8 @@ wire       ck_is_ovw    = (ck_blank && (ck_idx < 6'd18)) ||
 wire [7:0] ck_ovw_byte  = (ck_idx == 6'd0)  ? 8'h94 :
                           (ck_idx == 6'd1)  ? 8'h0F :
                           (ck_idx == 6'd2)  ? 8'h40 :
+                          (ck_idx == 6'd10) ? ck_simm_word[15:8] :
+                          (ck_idx == 6'd11) ? ck_simm_word[7:0] :
                           (ck_idx == 6'd14) ? (force_4b ? 8'h4B : (ck_verbose ? 8'h19 : 8'h11)) :
                           (ck_idx <  6'd18) ? 8'h00 :
                                               boot_byte(ck_idx[4:0], ck_bootdev, ck_cdu);
@@ -424,6 +432,7 @@ always @(posedge clk) begin
 		ck_bootdev    <= bootdev;
 		ck_cdu        <= cd_unit;
 		ck_verbose    <= verbose_boot;
+		ck_ram_cfg    <= ram_cfg;
 		ck_blank      <= nv_blank_init && !nv_loaded;
 		ck_run        <= 1'b1;
 		ck_idx        <= 6'd0;

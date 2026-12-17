@@ -76,6 +76,7 @@ localparam CONF_STR = {
 	"SC6,NVRBINRAM,NVRAM;",
 	"-;",
 	"O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+	"O[4:3],Memory,64MB,32MB,16MB;",
 	"O[54:52],Network,Off,eth0,eth1,macvlan,tap0;",
 	"O[58],Ethernet cable,Connected,Disconnected;",
 	"O[65:64],Audio input,Silence,ADC 0dB,ADC +6dB,ADC +12dB;",
@@ -174,6 +175,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(7)) hps_io
 	.ioctl_wr(ioctl_wr),
 	.ioctl_addr(ioctl_addr),
 	.ioctl_dout(ioctl_dout),
+	.ioctl_wait(rom_dl_req),
 
 	.img_mounted(img_mounted_v),
 	.img_readonly(img_readonly),
@@ -195,23 +197,69 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(7)) hps_io
 
 ///////////////////////   CLOCKS   ///////////////////////////////
 
-// The AP68040 closes timing around 30 MHz on this device (the proven
-// Minimig-AGA integration runs it at 28.7 MHz), so the system runs at
-// 28 MHz and the 1600x912 pixel timing gets its own 100 MHz clock.
-wire clk_sys;   // 28 MHz: CPU, devices, DDR3
-wire clk_vid;   // 100 MHz: pixel clock
+// Main PLL generates phase-aligned 28 MHz clk_sys (bus/devices/DDR3) and
+// 56 MHz clk_cpu (2x pipelined AP68040); pll_vid generates 100 MHz clk_vid.
+wire clk_sys;   // 28 MHz: bus, devices, DDR3
+wire clk_cpu;   // 56 MHz: 2x AP68040 processor clock
+wire pll_locked;
 pll pll
 (
 	.refclk(CLK_50M),
 	.rst(0),
 	.outclk_0(clk_sys),
-	.outclk_1(clk_vid)
+	.outclk_1(clk_cpu),
+	.locked(pll_locked)
 );
 
-// hold the machine in reset until a boot ROM has been loaded
-wire rom_download = ioctl_download && (ioctl_index[5:0] <= 6'd1);
-reg  rom_loaded = 0;
-always @(posedge clk_sys) if (rom_download) rom_loaded <= 1;
+wire clk_vid;   // 100 MHz: pixel clock
+wire pllv_locked;
+pll_vid pllv
+(
+	.refclk(CLK_50M),
+	.rst(0),
+	.outclk_0(clk_vid),
+	.locked(pllv_locked)
+);
+
+// Boot ROM download (128 KB): accepts boot0.rom (index 0), legacy boot1.rom
+// ($0040), or manual OSD Load ROM (index[5:0]==1), rejecting boot2/3.rom,
+// captures station MAC from bytes 8..13, and streams 16-bit big-endian words
+// into HPS DDR3 at 0x34000000 (saving 96 on-chip M10K blocks).
+wire rom_download = ioctl_download &&
+                    ((ioctl_index == 16'd0) || (ioctl_index == 16'h0040) ||
+                     (ioctl_index[5:0] == 6'd1));
+reg        rom_loaded  = 0;
+reg        rom_dl_d    = 0;
+reg  [7:0] rom_even    = 0;
+reg [47:0] rom_mac     = 48'd0;
+reg        rom_dl_req  = 0;
+reg [23:0] rom_dl_addr = 24'd0;
+reg  [3:0] rom_dl_be   = 4'd0;
+reg [31:0] rom_dl_din  = 32'd0;
+always @(posedge clk_sys) begin
+	rom_dl_d <= rom_download;
+	if (rom_dl_req && ram_ack) rom_dl_req <= 1'b0;
+	if (rom_download && ioctl_wr) begin
+		if (!ioctl_addr[0]) begin
+			rom_even <= ioctl_dout;
+		end else begin
+			rom_dl_req  <= 1'b1;
+			rom_dl_addr <= {9'd0, ioctl_addr[16:2]};
+			rom_dl_be   <= ioctl_addr[1] ? 4'b0011 : 4'b1100;
+			rom_dl_din  <= {2{rom_even, ioctl_dout}};
+		end
+		case (ioctl_addr)
+			27'd8:  rom_mac[47:40] <= ioctl_dout;
+			27'd9:  rom_mac[39:32] <= ioctl_dout;
+			27'd10: rom_mac[31:24] <= ioctl_dout;
+			27'd11: rom_mac[23:16] <= ioctl_dout;
+			27'd12: rom_mac[15:8]  <= ioctl_dout;
+			27'd13: rom_mac[7:0]   <= ioctl_dout;
+			default: ;
+		endcase
+	end
+	if (rom_dl_d && !rom_download) rom_loaded <= 1'b1;
+end
 
 // Persistent 32-byte NVRAM controller (SD slot 6): auto-loads block 0 on
 // mount, preserves persisted NVRAM across resets when non-empty (or auto-
@@ -288,11 +336,18 @@ end
 // Registered so the net can ride a global network (NeXT.qsf GLOBAL_SIGNAL):
 // it fans out to some 5,500 registers and was the largest net on ordinary
 // routing in a design whose peak interconnect usage sits at 95%.
-reg [1:0] rst_sync = 2'b11;
-reg       reset = 1;
+reg [1:0] rst_sync   = 2'b11;
+reg [1:0] pll_lock_s = 2'b00;
+reg       ddram_reset = 1;
+reg       reset       = 1;
+reg [1:0] ram_cfg_r   = 2'd0;
 always @(posedge clk_sys) begin
-	rst_sync <= {rst_sync[0], RESET};
-	reset    <= rst_sync[1] | status[0] | buttons[1] | rom_download | ~rom_loaded | (nv_rst_cnt != 5'd0);
+	rst_sync    <= {rst_sync[0], RESET};
+	pll_lock_s  <= {pll_lock_s[0], pll_locked};
+	ddram_reset <= rst_sync[1] | ~pll_lock_s[1];
+	reset       <= rst_sync[1] | ~pll_lock_s[1] | status[0] | buttons[1] |
+	               rom_download | rom_dl_req | ~rom_loaded | (nv_rst_cnt != 5'd0);
+	if (reset) ram_cfg_r <= status[4:3];
 end
 
 // Codec sound input (CHANNEL_SOUNDIN 0x80 + LTC2308 ADC 321-tap M10K FIR) is
@@ -316,13 +371,21 @@ wire        hsync, vsync, hblank, vblank;
 wire  [7:0] gray;
 wire        led;
 
-wire        ram_req, ram_we, ram_ack;
-wire  [3:0] ram_be;
-wire [23:0] ram_addr;
-wire [31:0] ram_din, ram_dout;
-wire        ram_line_valid;
+wire        sys_ram_req, sys_ram_rom, sys_ram_we, ram_ack;
+wire  [3:0] sys_ram_be;
+wire [23:0] sys_ram_addr;
+wire [31:0] sys_ram_din, ram_dout;
+wire        ram_req  = rom_dl_req ? 1'b1        : sys_ram_req;
+wire        ram_rom  = rom_dl_req ? 1'b1        : sys_ram_rom;
+wire        ram_we   = rom_dl_req ? 1'b1        : sys_ram_we;
+wire  [3:0] ram_be   = rom_dl_req ? rom_dl_be   : sys_ram_be;
+wire [23:0] ram_addr = rom_dl_req ? rom_dl_addr : sys_ram_addr;
+wire [31:0] ram_din  = rom_dl_req ? rom_dl_din  : sys_ram_din;
+wire        ram_line_valid, ram_line_rom;
 wire [21:0] ram_line_tag;
 wire [127:0] ram_line_data;
+wire        ram_line_pending, ram_line_pending_rom;
+wire [21:0] ram_line_pending_tag;
 
 wire        btx_req, btx_rd, btx_ack, btx_done;
 wire [10:0] btx_len, btx_addr;
@@ -373,10 +436,13 @@ next_system #(
 	.CPU_PACE_DEN(1),
 	.CLK_REAL_HZ(28000000),
 	.DEBUG_EXCEPTIONS(DEBUG_EXCEPTIONS),
+	.CPU2X(1),
+	.ROM_IN_DDR(1),
 	.SND_IN_EN(SND_IN_EN)
 ) system
 (
 	.clk(clk_sys),
+	.clk_cpu(clk_cpu),
 	.clk_vid(clk_vid),
 	.reset(reset),
 
@@ -385,6 +451,7 @@ next_system #(
 	.swap_cmd_alt(status[61]),
 	.boot_sel(status[57:55]),
 	.verbose_boot(status[60]),
+	.ram_cfg(ram_cfg_r),
 	.ts_host(TIMESTAMP),
 	.nv_active(nv_busy),
 	.nv_addr(sd_buff_addr[4:0]),
@@ -443,16 +510,21 @@ next_system #(
 	.vblank(vblank),
 	.gray(gray),
 
-	.ram_req(ram_req),
-	.ram_we(ram_we),
-	.ram_be(ram_be),
-	.ram_addr(ram_addr),
-	.ram_din(ram_din),
+	.ram_req(sys_ram_req),
+	.ram_rom(sys_ram_rom),
+	.ram_we(sys_ram_we),
+	.ram_be(sys_ram_be),
+	.ram_addr(sys_ram_addr),
+	.ram_din(sys_ram_din),
 	.ram_dout(ram_dout),
 	.ram_ack(ram_ack),
 	.ram_line_valid(ram_line_valid),
+	.ram_line_rom(ram_line_rom),
 	.ram_line_tag(ram_line_tag),
 	.ram_line_data(ram_line_data),
+	.ram_line_pending(ram_line_pending),
+	.ram_line_pending_rom(ram_line_pending_rom),
+	.ram_line_pending_tag(ram_line_pending_tag),
 
 	.led(led),
 	.audio_in((|status[65:64]) ? adc_audio_in : 16'sd0),
@@ -569,9 +641,10 @@ end endgenerate
 next_ddram ddram
 (
 	.clk(clk_sys),
-	.reset(reset),
+	.reset(ddram_reset),
 
 	.ram_req(ram_req),
+	.ram_rom(ram_rom),
 	.ram_we(ram_we),
 	.ram_be(ram_be),
 	.ram_addr(ram_addr),
@@ -579,8 +652,12 @@ next_ddram ddram
 	.ram_dout(ram_dout),
 	.ram_ack(ram_ack),
 	.ram_line_valid(ram_line_valid),
+	.ram_line_rom(ram_line_rom),
 	.ram_line_tag(ram_line_tag),
 	.ram_line_data(ram_line_data),
+	.ram_line_pending(ram_line_pending),
+	.ram_line_pending_rom(ram_line_pending_rom),
+	.ram_line_pending_tag(ram_line_pending_tag),
 
 	.DDRAM_BUSY(ga_busy),
 	.DDRAM_BURSTCNT(ga_burst),
@@ -596,7 +673,7 @@ next_ddram ddram
 next_ddram_arb ddram_arb
 (
 	.clk(clk_sys),
-	.reset(reset),
+	.reset(ddram_reset),
 
 	.a_rd(ga_rd),
 	.a_we(ga_we),

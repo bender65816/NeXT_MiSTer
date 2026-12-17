@@ -22,7 +22,7 @@ reg clk = 0;
 always #5 clk = ~clk;
 reg reset = 1;
 
-reg         ram_req = 0, ram_we = 0;
+reg         ram_req = 0, ram_rom = 0, ram_we = 0;
 reg   [3:0] ram_be = 4'hF;
 reg  [23:0] ram_addr = 0;
 reg  [31:0] ram_din = 0;
@@ -41,8 +41,10 @@ wire        ddr_rd, ddr_we;
 next_ddram dut
 (
 	.clk(clk), .reset(reset),
-	.ram_req(ram_req), .ram_we(ram_we), .ram_be(ram_be), .ram_addr(ram_addr),
+	.ram_req(ram_req), .ram_rom(ram_rom), .ram_we(ram_we), .ram_be(ram_be), .ram_addr(ram_addr),
 	.ram_din(ram_din), .ram_dout(ram_dout), .ram_ack(ram_ack),
+	.ram_line_valid(), .ram_line_rom(), .ram_line_tag(), .ram_line_data(),
+	.ram_line_pending(), .ram_line_pending_rom(), .ram_line_pending_tag(),
 	.DDRAM_BUSY(ddr_busy), .DDRAM_BURSTCNT(ddr_burst), .DDRAM_ADDR(ddr_addr),
 	.DDRAM_DOUT(ddr_dout), .DDRAM_DOUT_READY(ddr_ready), .DDRAM_RD(ddr_rd),
 	.DDRAM_DIN(ddr_din), .DDRAM_BE(ddr_be), .DDRAM_WE(ddr_we)
@@ -255,6 +257,14 @@ initial begin
 	@(posedge clk);
 	rd(24'h781, d, cost);
 	check(d == mem[24'h781], "warm-reset mid-burst orphan drains without corrupting post-reset read");
+
+	// Boot ROM DDR3 window (ram_rom=1 -> DDRAM_ADDR[23]=1 -> 0x34000000) does not hit RAM retained line
+	ram_rom = 1;
+	r0 = reads;
+	rd(24'h781, d, cost);
+	check(reads == r0 + 1 && ddr_addr[28:23] == 6'b001101,
+	      "ram_rom=1 targets 0x34000000 Boot ROM window without false RAM line hit");
+	ram_rom = 0;
 
 	if (errors == 0) $display("ALL PASS");
 	else $display("%0d FAILURES", errors);

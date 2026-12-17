@@ -2,9 +2,10 @@
 // Only the ROM program and RAM are test fixtures. No device state is forced.
 `timescale 1ns/1ps
 module tb_next_recording;
-reg clk=0,reset=1;
-always #5 clk=~clk;
-wire req,we,halted;
+reg clk_cpu=0,clk=0,reset=1;
+always #2.5 clk_cpu=~clk_cpu;
+always @(posedge clk_cpu) clk<=~clk;
+wire req,ram_rom,we,halted;
 wire [3:0] be;
 wire [23:0] addr;
 wire [31:0] wd,pc;
@@ -18,18 +19,20 @@ localparam TB_CLK_HZ = `NEXT_TB_CLK_HZ;
 localparam TB_CLK_HZ = 1000000;
 `endif
 next_system #(.CLK_HZ(TB_CLK_HZ),.CLK_REAL_HZ(TB_CLK_HZ),
- .CPU_PACE_NUM(1),.CPU_PACE_DEN(1),.ROM_INIT_EN(0)) dut(
- .clk(clk),.clk_vid(clk),.reset(reset),.ps2_key(11'd0),.ps2_mouse(25'd0),
- .swap_cmd_alt(1'b0),.boot_sel(3'd0),.verbose_boot(1'b0),
+ .CPU_PACE_NUM(1),.CPU_PACE_DEN(1),.ROM_INIT_EN(0),.CPU2X(1)) dut(
+ .clk(clk),.clk_cpu(clk_cpu),.clk_vid(clk),.reset(reset),.ps2_key(11'd0),.ps2_mouse(25'd0),
+ .swap_cmd_alt(1'b0),.boot_sel(3'd0),.verbose_boot(1'b0),.ram_cfg(2'd0),
  .ts_host(33'd0),.nv_active(1'b0),.nv_addr(5'd0),.nv_wdata(8'd0),.nv_we(1'b0),
  .nv_loaded(1'b0),.enet_connected(1'b0),
  .oimg_mounted(2'd0),.oimg_readonly(1'b0),.oimg_size(64'd0),.osd_ack(1'b0),
  .fimg_mounted(2'd0),.fimg_readonly(1'b0),.fimg_size(64'd0),.fsd_ack(1'b0),
  .fsd_buff_addr(9'd0),.fsd_buff_dout(8'd0),.fsd_buff_wr(1'b0),
  .img_mounted(6'd0),.img_readonly(1'b0),.img_size(64'd0),.sd_ack(1'b0),
- .sd_buff_addr(9'd0),.sd_buff_dout(8'd0),.sd_buff_wr(1'b0),
+ .sd_buff_addr(13'd0),.sd_buff_dout(8'd0),.sd_buff_wr(1'b0),
  .rom_wr(1'b0),.rom_waddr(17'd0),.rom_wdata(8'd0),
- .ram_req(req),.ram_we(we),.ram_be(be),.ram_addr(addr),.ram_din(wd),.ram_dout(rd),.ram_ack(ack),
+ .ram_req(req),.ram_rom(ram_rom),.ram_we(we),.ram_be(be),.ram_addr(addr),.ram_din(wd),.ram_dout(rd),.ram_ack(ack),
+ .ram_line_valid(1'b0),.ram_line_rom(1'b0),.ram_line_tag(22'd0),.ram_line_data(128'd0),
+ .ram_line_pending(1'b0),.ram_line_pending_rom(1'b0),.ram_line_pending_tag(22'd0),
  .btx_addr(11'd0),.btx_rd(1'b0),.btx_done(1'b0),.brx_start(1'b0),
  .brx_len(11'd0),.brx_valid(1'b0),.brx_data(8'd0),
  .scc_rxd_a(1'b1),.scc_cts_a_n(1'b0),.scc_dcd_a_n(1'b0),
@@ -114,7 +117,7 @@ initial begin
  dbcc28_test=$test$plusargs("dbcc28");
  nbic_test=$test$plusargs("nbic_berr");
  for(i=0;i<8192;i=i+1)ram[i]=32'h12345678;
- for(i=0;i<65536;i=i+1)dut.rom.mem[i]=16'h4e71;
+ for(i=0;i<49152;i=i+1)dut.rom.mem[i]=16'h4e71;
  rp=0;longword(32'h04007ff0);longword(32'h01000100);
  rp=128;
  if(dbcc28_test)begin
@@ -183,17 +186,20 @@ initial begin
   word(16'h0800);word(16'd23);word(16'h67f4);
   store32(32'h04000104,32'h600df00d);word(16'h60fe);
  end else if(mwf_test)begin
-  // Enable 68040 I+D caches with DTT0/DTT1 marking 0x0C..0x1F cache-inhibited,
-  // leaving 0x04..0x07 cacheable so RAM MWF writes exercise D-cache snooping.
-  word(16'h203c);longword(32'h0c03c040);word(16'h4e7b);word(16'h0006); // DTT0
-  word(16'h203c);longword(32'h100fc040);word(16'h4e7b);word(16'h0007); // DTT1
-  word(16'h203c);longword(32'h80008000);word(16'h4e7b);word(16'h0002); // CACR
-  // Prime RAM words and load them into the 68040 D-cache before MWF writes
-  store32(32'h04001000,32'h1b1b1b1b); // 00_01_10_11 in every byte
+  // Enable 68040 I+D caches with DTT0 marking 0x04..0x07 COPY-BACK (cm=2'b01)
+  // while ap68040_dmu NEXT_MWF forces 0x0C..0x1F cache-inhibited + flushes dirty hits!
+  word(16'h203c);longword(32'h0403c020);word(16'h4e7b);word(16'h0006); // DTT0: 0x04..0x07 copy-back
+  word(16'h203c);longword(32'h80008000);word(16'h4e7b);word(16'h0002); // CACR: IE | DE
+  // Prime RAM words, fill line into copy-back D-cache, then dirty ONLY in D-cache!
+  store32(32'h04001000,32'h11111111);
+  store32(32'h04001004,32'h11111111);
+  store32(32'h04001008,32'h11111111);
+  store32(32'h0400100c,32'h11111111);
+  word(16'h2039);longword(32'h04001000); // move.l $04001000,d0 (fills D-cache line)
+  store32(32'h04001000,32'h1b1b1b1b); // 00_01_10_11 dirty in copy-back D-cache!
   store32(32'h04001004,32'h1b1b1b1b);
   store32(32'h04001008,32'h1b1b1b1b);
   store32(32'h0400100c,32'h1b1b1b1b);
-  word(16'h2039);longword(32'h04001000); // move.l $04001000,d0 (fills D-cache line)
   // RAM MWF0 (AB), MWF1 (ceil(A+B)), MWF2 ((1-A)B), MWF3 (A+B-AB)
   store32(32'h10001000,32'h0055aaff); // new={0,1,2,3} across bytes
   store32(32'h14001004,32'h0055aaff);
@@ -229,7 +235,11 @@ initial begin
   store8(32'h0d000011,8'h55);
   store8(32'h0b000010,8'h1b);
   word(16'h23f9);longword(32'h0b000010);longword(32'h04001138);
-  store32(32'h04000104,32'h600df00d);word(16'h60fe);
+  word(16'hf478); // cpusha dc: flush all result lines (sets 0x10..0x13) first
+  store32(32'h04000104,32'h600df00d);
+  word(16'hf478); // cpusha dc: flush completion marker after result lines
+  word(16'h2039);longword(32'h0200c000); // uncached SCR1 read fence drains store buffer
+  word(16'h60fe);
  end else if(nbic_test)begin
   // Vector 2 handler at ROM 0x01000080 (rp=64): addq.l #1,$04001200; movea.l a6,sp; jmp (a5)
   rp=64;
