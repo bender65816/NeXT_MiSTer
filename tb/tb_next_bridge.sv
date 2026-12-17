@@ -50,6 +50,7 @@ wire [10:0] brx_len;
 wire  [7:0] brx_data;
 wire [47:0] enet_mac;
 wire  [1:0] enet_rx_mode;
+wire        enet_mac_valid, enet_mac_stb;
 
 // bridge DDR3 port
 wire        eb_req, eb_we, eb_ack;
@@ -69,6 +70,7 @@ next_enet_dma #(.CLK_HZ(1000000)) enet
 	.btx_rd(btx_rd), .btx_q(btx_q), .btx_ack(btx_ack), .btx_done(btx_done),
 	.brx_start(brx_start), .brx_len(brx_len), .brx_valid(brx_valid),
 	.brx_data(brx_data), .brx_ready(brx_ready), .enet_mac(enet_mac), .enet_rx_mode(enet_rx_mode),
+	.enet_mac_valid(enet_mac_valid), .enet_mac_stb(enet_mac_stb),
 	.int_en_tx(), .int_en_rx(), .int_en_tx_dma(), .int_en_rx_dma()
 );
 
@@ -81,6 +83,8 @@ next_enet_bridge #(.CLK_HZ(1000000)) bridge
 	.brx_data(brx_data), .brx_ready(brx_ready),
 	.guest_mac(enet_mac),
 	.guest_rx_mode(enet_rx_mode),
+	.guest_mac_valid(enet_mac_valid),
+	.guest_mac_stb(enet_mac_stb),
 	.m_req(eb_req), .m_we(eb_we), .m_addr(eb_addr),
 	.m_wdata(eb_wdata), .m_rdata(eb_rdata), .m_ack(eb_ack)
 );
@@ -258,9 +262,12 @@ initial begin
 	check(ddr[MB_MAGIC/8] == 64'h4E58544554483031, "enable publishes mailbox magic");
 	check(ddr[MB_TXWPTR/8] == 0 && ddr[MB_RXWPTR/8] == 0 &&
 	      ddr[MB_RXRPTR/8] == 0, "enable clears stale pointers");
+	check(!ddr[MB_MAC/8][63], "zero MAC not marked valid before NodeID5 write");
 
 	// station MAC and modes; loopback DISABLED (DIS_LOOP set)
 	wr8(15'h6008, 8'h00); wr8(15'h6009, 8'h00); wr8(15'h600a, 8'h0f);
+	repeat (30) @(posedge clk);
+	check(!ddr[MB_MAC/8][63], "partial NodeID0..2 not published before NodeID5");
 	wr8(15'h600b, 8'h01); wr8(15'h600c, 8'h02); wr8(15'h600d, 8'h03);
 	wr8(15'h6004, 8'h02);        // TXMODE_DIS_LOOP: real wire
 	wr8(15'h6005, 8'h02);        // RX normal match
@@ -398,6 +405,25 @@ initial begin
 	check(ddr[MB_MAGIC/8] == 64'h4E58544554483031 &&
 	      ddr[MB_TXWPTR/8] == 0 && ddr[MB_RXWPTR/8] == 0 &&
 	      ddr[MB_RXRPTR/8] == 0, "re-enable starts an empty ring");
+
+	// EN_RESET mid-S_TX_FETCH (warm reset / driver reset while btx_req is up)
+	// must abort cleanly to S_IDLE without deadlocking the bridge.
+	wr8(15'h6006, 8'h00);
+	wr32(15'h0110, 32'h00380000);
+	wr32(15'h4310, TX_BASE);
+	wr32(15'h4114, (TX_BASE + PKT_LEN + 32'd15) | 32'h80000000);
+	wr32(15'h0110, 32'h00050000);
+	while (!btx_req) @(posedge clk);
+	@(posedge clk); // bridge enters S_TX_FETCH
+	wr8(15'h6006, 8'h80); // EN_RESET drops btx_req mid-fetch!
+	repeat (20) @(posedge clk);
+	wr8(15'h6006, 8'h00);
+	wr32(15'h0110, 32'h00380000);
+	wr32(15'h4310, TX_BASE);
+	wr32(15'h4114, (TX_BASE + PKT_LEN + 32'd15) | 32'h80000000);
+	wr32(15'h0110, 32'h00050000);
+	repeat (8000) @(posedge clk);
+	check(ddr[MB_TXWPTR/8] == 64'd1, "bridge recovers cleanly from mid-fetch EN_RESET");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

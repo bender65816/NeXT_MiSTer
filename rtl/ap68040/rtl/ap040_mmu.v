@@ -313,7 +313,7 @@ localparam W_FLT  = 4'd9;
 localparam W_DFLT = 4'd10;
 localparam W_DROP = 4'd11;
 
-reg  [3:0] wst;
+(* syn_encoding = "user" *) reg [3:0] wst;
 reg        w_issued;
 reg        w_pt;
 reg [31:0] w_la;

@@ -70,6 +70,8 @@ module next_enet_dma #(parameter CLK_HZ = 100000000)
 	output            brx_ready,     // engine can accept the stream
 	output     [47:0] enet_mac,      // station address (NodeID registers)
 	output      [1:0] enet_rx_mode,  // MB8795 rx_mode[1:0] filter mode
+	output reg        enet_mac_valid,// high once NodeID5 (0x600D) written
+	output reg        enet_mac_stb,  // 1-cycle pulse on MAC/rx_mode change
 
 	// interrupt levels
 	output        int_en_tx,     // MB8795 transmitter
@@ -284,9 +286,9 @@ task automatic mb_write_even;
 				end
 				else en_stopped <= 0;
 			end
-			3'h4: mac0 <= v;
-			3'h5: mac2 <= v;
-			3'h6: mac4 <= v;
+			3'h4: begin mac0 <= v; if (enet_mac_valid) enet_mac_stb <= 1'b1; end
+			3'h5: begin mac2 <= v; if (enet_mac_valid) enet_mac_stb <= 1'b1; end
+			3'h6: begin mac4 <= v; if (enet_mac_valid) enet_mac_stb <= 1'b1; end
 			default: ;
 		endcase
 	end
@@ -299,10 +301,10 @@ task automatic mb_write_odd;
 		case (a)
 			3'h0: tx_mask <= v;
 			3'h1: rx_mask <= v;
-			3'h2: rx_mode <= v;
-			3'h4: mac1 <= v;
-			3'h5: mac3 <= v;
-			3'h6: mac5 <= v;
+			3'h2: begin rx_mode <= v; if (enet_mac_valid) enet_mac_stb <= 1'b1; end
+			3'h4: begin mac1 <= v; if (enet_mac_valid) enet_mac_stb <= 1'b1; end
+			3'h5: begin mac3 <= v; if (enet_mac_valid) enet_mac_stb <= 1'b1; end
+			3'h6: begin mac5 <= v; enet_mac_valid <= 1'b1; enet_mac_stb <= 1'b1; end
 			default: ;
 		endcase
 	end
@@ -418,6 +420,7 @@ always @(posedge clk) begin
 		tx_mode <= 0; rx_mode <= 0;
 		en_stopped <= 1;
 		mac0 <= 0; mac1 <= 0; mac2 <= 0; mac3 <= 0; mac4 <= 0; mac5 <= 0;
+		enet_mac_valid <= 0; enet_mac_stb <= 0;
 		dst_me04 <= 0; dst_me5 <= 0; dst_bc <= 0; dst_mc <= 0; dst_lmc <= 0;
 		tx_csr <= 0; rx_csr <= 0;
 		tx_next <= 0; tx_limit <= 0; tx_start <= 0; tx_stop <= 0;
@@ -433,6 +436,7 @@ always @(posedge clk) begin
 		tickcnt <= 0;
 	end
 	else begin
+		enet_mac_stb <= 1'b0;
 		rx_reirq <= 1'b0;
 		if (!rx_csr[CSR_COMPLETE] || rx_csr[CSR_SUPDATE]) rx_hold_once <= 1'b0;
 		tickcnt <= tick ? 1'd0 : tickcnt + 1'd1;

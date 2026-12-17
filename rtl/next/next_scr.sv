@@ -353,7 +353,7 @@ reg ts_flag = 1'b0;
 localparam CV_IDLE   = 4'd0, CV_DAYS   = 4'd1, CV_HOURS = 4'd2, CV_MINS = 4'd3,
            CV_SECS   = 4'd4, CV_YEARS  = 4'd5, CV_MONTHS= 4'd6, CV_MDAY = 4'd7,
            CV_DONE   = 4'd8;
-reg  [3:0] cv_st = CV_IDLE;
+(* syn_encoding = "user" *) reg [3:0] cv_st = CV_IDLE;
 reg [31:0] cv_secs = 0;
 reg [15:0] cv_days = 0;
 reg  [2:0] cv_wday = 0;    // 0 = Sunday

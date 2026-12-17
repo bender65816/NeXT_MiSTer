@@ -855,6 +855,7 @@ reg  [2:0] m16_dst_rn;
 reg [31:0] m16_src, m16_dst, m16_an;
 reg  [1:0] m16_idx;
 (* ramstyle = "M10K, no_rw_check" *) reg [31:0] m16buf [0:3];
+reg [31:0] m16buf_q;
 reg        m16_rd_done;
 
 reg  [7:0] rst_cnt;
@@ -1197,12 +1198,38 @@ wire [15:0] fpu_fstate_cmd1, fpu_fstate_cmd3;
 wire  [2:0] fpu_fstate_stag, fpu_fstate_dtag, fpu_fstate_flags;
 wire [95:0] fpu_fstate_fpt, fpu_fstate_et;
 
+reg [2:0] fp_mvm_b_w;
+reg       fp_mvm_found_w;
+integer   fp_mvm_j;
+always @(*) begin
+	fp_mvm_found_w = 1'b0;
+	fp_mvm_b_w     = 3'd0;
+	for (fp_mvm_j = 7; fp_mvm_j >= 0; fp_mvm_j = fp_mvm_j - 1)
+		if (!fp_mvm_found_w && fp_list[fp_lsb ? (3'd7 - fp_mvm_j[2:0]) : fp_mvm_j[2:0]]) begin
+			fp_mvm_b_w     = fp_lsb ? (3'd7 - fp_mvm_j[2:0]) : fp_mvm_j[2:0];
+			fp_mvm_found_w = 1'b1;
+		end
+end
+wire [2:0] fp_mvm_sel_w = (!fp_st || fp_mode[1]) ? (3'd7 - fp_mvm_b_w) : fp_mvm_b_w;
+wire [2:0] fpu_srcr_pre = (state == S_FPU_DEC) ? ((imm[15:13] == 3'b011) ? imm[9:7] : imm[12:10]) :
+                          ((state == S_FPU_MVM) && fp_st && fp_mvm_found_w) ? fp_mvm_sel_w : fpu_srcr;
+wire [2:0] fpu_dstr_pre = (state == S_FPU_DEC) ? imm[9:7] : fpu_dstr;
+wire [1:0] m16_raddr    = (state == S_M16_RD2) ? 2'd0 : (m16_idx + 2'd1);
+
+always @(posedge clk) begin
+	if (ce) begin
+		if (state == S_M16_RD2) m16buf[m16_idx] <= m_val;
+		m16buf_q <= m16buf[m16_raddr];
+	end
+end
+
 generate if (AP040_HAS_FPU) begin : g_fpu
 	ap040_fpu fpu
 	(
 		.clk(clk), .nreset(nreset), .ce(ce),
 		.req(fpu_req), .op_class(fpu_class), .opmode(fpu_opm),
 		.src_fmt(fpu_fmt), .src_r(fpu_srcr), .dst_r(fpu_dstr),
+		.src_r_pre(fpu_srcr_pre), .dst_r_pre(fpu_dstr_pre),
 		.din(fpb), .done(fpu_done), .accepted(fpu_accepted),
 		.unimp(fpu_unimp), .unsupp(fpu_unsupp),
 		.exc_req(fpu_exc_req), .exc_vec(fpu_exc_vec), .dout(fpu_dout),
@@ -7250,29 +7277,20 @@ always @(posedge clk) begin
 				// mode's convention.  Predec stores walk the mask from the
 				// LSB so the ascending address walk reproduces the layout
 				// of the hardware's descending one.
-				reg [2:0] b;
-				reg found;
-				integer j;
-				found = 0; b = 0;
-				for (j = 7; j >= 0; j = j - 1)
-					if (!found && fp_list[fp_lsb ? (3'd7 - j[2:0]) : j[2:0]]) begin
-						b = fp_lsb ? (3'd7 - j[2:0]) : j[2:0];
-						found = 1;
-					end
-					if (!found) begin
-						if (fp_ea_pd)
-							rfw({1'b1, d_rn}, t_a - {25'd0, fp_adj});
-						else if (fp_ea_pi) rfw({1'b1, d_rn}, t_a);
+				if (!fp_mvm_found_w) begin
+					if (fp_ea_pd)
+						rfw({1'b1, d_rn}, t_a - {25'd0, fp_adj});
+					else if (fp_ea_pi) rfw({1'b1, d_rn}, t_a);
 					fetch_next;
 				end
 				else begin
-					fp_list <= fp_list & ~(8'd1 << b);
-					fpu_fmsel <= (!fp_st || fp_mode[1]) ? (3'd7 - b) : b;
+					fp_list <= fp_list & ~(8'd1 << fp_mvm_b_w);
+					fpu_fmsel <= fp_mvm_sel_w;
 					// FMOVEM stores share the FPU's ordinary source-register
 					// read port.  S_FPU_MVM2 provides a full setup cycle before
 					// fm_rdata is consumed; loads still write through fm_sel.
 					if (fp_st)
-						fpu_srcr <= (!fp_st || fp_mode[1]) ? (3'd7 - b) : b;
+						fpu_srcr <= fp_mvm_sel_w;
 					if (fp_ea_pd) t_a <= t_a;   // base already lowered
 					fp_n <= 0;
 					state <= S_FPU_MVM2;
@@ -7471,7 +7489,6 @@ always @(posedge clk) begin
 			S_M16_RD: mrd(m16_src + {28'd0, m16_idx, 2'b00}, `AP040_SZ_L, S_M16_RD2);
 
 			S_M16_RD2: begin
-				m16buf[m16_idx] <= m_val;
 				if (m16_idx == 2'd3) begin
 					m16_idx <= 0;
 					state <= S_M16_WR;
@@ -7483,7 +7500,7 @@ always @(posedge clk) begin
 			end
 
 			S_M16_WR: mwr(m16_dst + {28'd0, m16_idx, 2'b00}, `AP040_SZ_L,
-			              m16buf[m16_idx], S_M16_WR2);
+			              m16buf_q, S_M16_WR2);
 
 			S_M16_WR2: begin
 				if (m16_idx == 2'd3) state <= S_M16_INC;
