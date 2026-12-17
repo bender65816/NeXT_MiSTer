@@ -121,6 +121,11 @@ reg  [1:0] readonly_v = 2'b00;
 reg  [1:0] spinning_v = 2'b00;
 reg  [1:0] dskchg_v   = 2'b11;
 reg  [7:0] spt_v [0:1];      // sectors per track, from the image size
+reg  [7:0] max_spt_v [0:1];
+initial begin
+	max_spt_v[0] = 8'd0;
+	max_spt_v[1] = 8'd0;
+end
 
 wire        ds        = dor[0];          // DOR drive select
 wire  [7:0] cyl       = cyl_v[ds];
@@ -378,6 +383,9 @@ wire [1:0] img_media   = img_is_720 ? MEDIA_720 : img_is_2880 ? MEDIA_2880 :
                          img_is_1440 ? MEDIA_1440 : MEDIA_NONE;
 wire [7:0] img_spt     = img_is_720 ? 8'd9 : img_is_1440 ? 8'd18 :
                          img_is_2880 ? 8'd36 : 8'd0;
+wire [7:0] ccr_spt_w   = (ccr[1:0] == 2'b10) ? 8'd9  :
+                         (ccr[1:0] == 2'b00) ? 8'd18 :
+                         (ccr[1:0] == 2'b11) ? 8'd36 : 8'd0;
 
 always @(posedge clk) begin : flp_seq
 	reg        dly_load, do_ctrl_rst, do_poll_arm, do_cancel_poll, do_io_res;
@@ -426,30 +434,6 @@ always @(posedge clk) begin : flp_seq
 	else begin
 		tickcnt <= tick ? 1'd0 : tickcnt + 1'd1;
 		if (sd_abort_wait && !sd_ack) sd_abort_wait <= 1'b0;
-
-		//------------------------------------------------------------
-		// medium
-		//------------------------------------------------------------
-		for (i = 0; i < 2; i = i + 1) begin
-			if (img_mounted[i]) begin
-				if (ds == i[0]) begin
-					ctrl_st[2]   <= 1'b0;
-					ctrl_st[1:0] <= img_media;
-				end
-				present_v[i]   <= img_valid;
-				dskchg_v[i]    <= 1'b1;
-				readonly_v[i]  <= img_valid && img_readonly;
-				spt_v[i]       <= img_spt;
-				blocksize_v[i] <= img_valid ? 3'd2 : 3'd0;
-				if (img_valid) begin
-					connected_v[i] <= 1'b1;
-					spinning_v[i]  <= 1'b0;
-					cyl_v[i]       <= 0;
-					head_v[i]      <= 1'b0;
-					sector_v[i]    <= 0;
-				end
-			end
-		end
 
 		//------------------------------------------------------------
 		// execution
@@ -562,7 +546,9 @@ always @(posedge clk) begin : flp_seq
 		E_WR_ACK: if (!sd_ack) est <= E_NEXT;
 
 		E_NEXT: begin
-			if (cmd[7] && !head_v[io_ds] && (sector_v[io_ds] == cmd_data[5]) && (sec_left > 8'd1)) begin
+			if (!format_mode && cmd[7] && !head_v[io_ds] &&
+			    ((sector_v[io_ds] == cmd_data[5]) || (sector_v[io_ds] == spt_v[io_ds])) &&
+			    (sec_left > 8'd1)) begin
 				head_v[io_ds]   <= 1'b1;
 				sector_v[io_ds] <= 8'd1;
 			end else begin
@@ -654,6 +640,7 @@ always @(posedge clk) begin : flp_seq
 					dskchg_v[eject_d] <= 1'b1;
 					readonly_v[eject_d] <= 0;
 					spt_v[eject_d] <= 0;
+					max_spt_v[eject_d] <= 0;
 					blocksize_v[eject_d] <= 0;
 					spinning_v[eject_d] <= 1'b0;
 					eject_stb[eject_d] <= 1'b1;
@@ -845,8 +832,8 @@ always @(posedge clk) begin : flp_seq
 							reg [7:0] e1;
 							d = cmd_data[0][0];
 							e1 = 0;
-							if (cmd_data[1] != {5'd0, blocksize_v[d]}) e1 = e1 | ST1_ND;
-							if (!rate_ok(d) || !present_v[d]) e1 = e1 | ST1_ND;
+							if (cmd_data[1] != 8'd2) e1 = e1 | ST1_ND;
+							if (!present_v[d] || ccr_spt_w == 8'd0 || ccr_spt_w > max_spt_v[d]) e1 = e1 | ST1_ND;
 							if (cyl_v[d] >= CYLS) e1 = e1 | ST1_ND;
 							if (readonly_v[d]) e1 = e1 | ST1_NW;
 							io_ds <= d;
@@ -866,6 +853,8 @@ always @(posedge clk) begin : flp_seq
 								do_cancel_poll = 1'b1;
 							end
 							else begin
+								spt_v[d] <= ccr_spt_w;
+								blocksize_v[d] <= 3'd2;
 								sec_left <= cmd_data[2];
 								fmt_fill <= v;
 								is_write <= 1;
@@ -916,6 +905,30 @@ always @(posedge clk) begin : flp_seq
 			else begin
 				msr <= (msr | STAT_RQM) & ~STAT_DIO;
 				int_pend <= 0;
+			end
+		end
+	end
+	//------------------------------------------------------------
+	// medium (accepted both inside and outside reset)
+	//------------------------------------------------------------
+	for (i = 0; i < 2; i = i + 1) begin
+		if (img_mounted[i]) begin
+			if (ds == i[0]) begin
+				ctrl_st[2]   <= 1'b0;
+				ctrl_st[1:0] <= img_media;
+			end
+			present_v[i]   <= img_valid;
+			dskchg_v[i]    <= 1'b1;
+			readonly_v[i]  <= img_valid && img_readonly;
+			spt_v[i]       <= img_spt;
+			max_spt_v[i]   <= img_spt;
+			blocksize_v[i] <= img_valid ? 3'd2 : 3'd0;
+			if (img_valid) begin
+				connected_v[i] <= 1'b1;
+				spinning_v[i]  <= 1'b0;
+				cyl_v[i]       <= 0;
+				head_v[i]      <= 1'b0;
+				sector_v[i]    <= 8'd1;
 			end
 		end
 	end

@@ -184,9 +184,25 @@ reg  [7:0] pkt [0:2047];
 reg  [7:0] pkt_q;
 reg        pkt_pad_zero;
 reg [10:0] pkt_valid_len;
-wire [7:0] pkt_out = pkt_pad_zero ? 8'h00 : pkt_q;
+reg [31:0] rx_crc;
+wire [7:0] pkt_out     = pkt_pad_zero ? 8'h00 : pkt_q;
+wire       in_rx_fcs   = (rx_len >= 12'd4) && (rx_pos >= (rx_len - 12'd4));
+wire [7:0] rx_byte_out = in_rx_fcs ? ~rx_crc[7:0] : pkt_out;
 assign btx_q = pkt_out;
-assign m_din = {4{pkt_out}};
+assign m_din = {4{rx_byte_out}};
+
+function automatic [31:0] crc32_step;
+	input [31:0] c_in;
+	input  [7:0] b_in;
+	reg [31:0] c;
+	integer k;
+	begin
+		c = c_in ^ {24'd0, b_in};
+		for (k = 0; k < 8; k = k + 1)
+			c = c[0] ? ((c >> 1) ^ 32'hEDB8_8320) : (c >> 1);
+		crc32_step = c;
+	end
+endfunction
 
 reg [11:0] tx_len;               // bytes gathered from memory
 reg [11:0] rx_len;               // bytes pending delivery to memory
@@ -428,6 +444,7 @@ always @(posedge clk) begin
 		tx_snext <= 0; rx_snext <= 0; rx_slimit <= 0;
 		rx_hold_once <= 0; rx_reirq <= 0;
 		pkt_valid_len <= 0;
+		rx_crc <= 32'hFFFF_FFFF;
 		tx_len <= 0; rx_len <= 0; rx_pos <= 0;
 		rx_from_loop <= 0; rx_chained <= 0;
 		btx_req <= 0; btx_len <= 0; btx_ack <= 0;
@@ -521,36 +538,39 @@ always @(posedge clk) begin
 			rx_pos <= 0;
 			est <= E_BRX;
 		end
-		else if (tick && !en_stopped) begin
+		else if (!en_stopped) begin
 			if (rx_len != 0) begin
-				// deliver the pending packet, enet_io receive path
+				// deliver the pending packet immediately once RX DMA is armed;
+				// retain 500 us tick only for unarmed overflow timeout & 1-tick late-ISR holdoff
 				if (!rx_csr[CSR_ENABLE]) begin
-					// receiver overflow, DMA disabled
-					rx_status <= (rx_status | RXSTAT_OVERFLOW) & ~RXSTAT_PKT_OK;
-					rx_len <= 0;
-					rx_chained <= 0;
-					tx_status <= tx_status & ~TXSTAT_NET_BUSY;
+					if (tick) begin
+						rx_status <= (rx_status | RXSTAT_OVERFLOW) & ~RXSTAT_PKT_OK;
+						rx_len <= 0;
+						rx_chained <= 0;
+						tx_status <= tx_status & ~TXSTAT_NET_BUSY;
+					end
 				end
 				else if (rx_csr[CSR_COMPLETE] && !rx_csr[CSR_SUPDATE] && (rx_pos == 0) && !rx_hold_once) begin
-					// Defer new frame by 1 tick while previous completion ISR chains next ring buffer
-					rx_hold_once <= 1'b1;
+					if (tick) rx_hold_once <= 1'b1;
 				end
-				else begin
+				else if (!rx_csr[CSR_COMPLETE] || rx_csr[CSR_SUPDATE] || (rx_pos != 0) || tick) begin
 					rx_hold_once <= 1'b0;
-					if (rx_pos == 0) rx_snext <= rx_next;
+					if (rx_pos == 0) begin
+						rx_snext <= rx_next;
+						rx_crc   <= 32'hFFFF_FFFF;
+					end
 					rx_status <= rx_status & ~RXSTAT_PKT_OK;
 					est <= E_RX_PRE;
 				end
 			end
 			else if (tx_status[7]) begin
 				if (tx_csr[CSR_ENABLE]) begin
-					// transmit: gather bytes from memory (the frame goes to
-					// the loopback path or to the bridge at E_TX_END)
+					// start transmit DMA immediately without waiting for 500 us tick
 					if (tx_len == 0) tx_snext <= tx_next;
 					est <= E_TX_RD;
 				end
-				else if (tx_len != 0) begin
-					// DMA stayed disabled across tick without EN_EOP: transmitter underflow (ethernet.c:551)
+				else if (tx_len != 0 && tick) begin
+					// DMA stayed disabled across full 500 us tick without EN_EOP: TXSTAT_UNDERFLOW
 					tx_status <= (tx_status | TXSTAT_UNDERFLOW) & ~TXSTAT_TX_RECVD;
 					tx_len <= 0;
 				end
@@ -602,6 +622,7 @@ always @(posedge clk) begin
 							rx_pos <= 0;
 							rx_from_loop <= 1'b1;
 							rx_chained <= 1'b0;
+							tickcnt <= 0;
 						end
 						tx_len <= 0;
 						est <= E_IDLE;
@@ -621,8 +642,8 @@ always @(posedge clk) begin
 				end
 			end
 			else begin
-				// Non-EOP segment complete: wait for chained buffer (SUPDATE or ISR re-enable)
-				// on next tick; raises TXSTAT_UNDERFLOW on next tick only if DMA stays disabled.
+				// Non-EOP segment complete: arm full 500 us window for chained buffer
+				tickcnt <= 0;
 				est <= E_IDLE;
 			end
 		end
@@ -664,6 +685,7 @@ always @(posedge clk) begin
 						rx_len <= rx_pos + 12'd4;
 						rx_from_loop <= 1'b0;
 						rx_chained <= 1'b0;
+						tickcnt <= 0;
 					end
 				end
 				rx_pos <= 0;
@@ -678,9 +700,10 @@ always @(posedge clk) begin
 			// buffer (dma_enet_write_memory checks size == 0 first)
 			if (rx_pos >= rx_len) est <= E_RX_END;
 			else if (rx_next >= rx_limit) begin
-				// buffer full before packet done: chain to the next tick
+				// buffer full before packet done: chain (arm full 500 us window if !SUPDATE)
 				rx_chained <= 1'b1;
 				dma_done_rx;
+				tickcnt <= 0;
 				est <= E_IDLE;
 			end
 				else begin
@@ -697,6 +720,8 @@ always @(posedge clk) begin
 			end
 			else if (m_ack) begin
 				m_req <= 0;
+				if (in_rx_fcs) rx_crc <= {8'hFF, rx_crc[31:8]};
+				else           rx_crc <= crc32_step(rx_crc, rx_byte_out);
 				rx_next <= rx_next + 1'd1;
 				rx_pos <= rx_pos + 1'd1;
 				est <= E_RX_PRE;

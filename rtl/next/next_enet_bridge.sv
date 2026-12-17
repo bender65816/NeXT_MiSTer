@@ -76,8 +76,8 @@ localparam [28:0] SLOT_STRIDE = 29'h100;       // 2048 bytes
 
 localparam [63:0] MAGIC = 64'h4E58544554483031;  // "NXTETH01"
 
-// poll the RX write pointer roughly every 200 microseconds
-localparam POLL = CLK_HZ / 1000000 * 200;
+// poll the RX write pointer roughly every 50 microseconds (lower RX latency)
+localparam POLL = CLK_HZ / 1000000 * 50;
 reg [$clog2(POLL)-1:0] pollcnt;
 wire poll_tick = (pollcnt == POLL-1);
 
@@ -277,6 +277,10 @@ always @(posedge clk) begin
 			if (pack[10:0] == 0 || pack[10:0] > 11'd1600) begin
 				// nonsense length: drop the slot
 				st <= S_RX_RPTR;
+			end
+			else if (!brx_ready) begin
+				// TX started while reading header: defer without dropping or deadlocking
+				st <= S_IDLE;
 			end
 			else begin
 				brx_start <= 1;
