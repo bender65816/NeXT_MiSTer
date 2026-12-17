@@ -241,7 +241,7 @@ localparam E_IDLE   = 4'd0,
 (* syn_encoding = "user" *) reg [3:0] est;
 
 assign brx_ready = cable_connected && (est == E_IDLE) &&
-                   (rx_len == 0) && !en_stopped;
+                   (rx_len == 0) && !en_stopped && !rx_reirq;
 
 wire loopback = !tpe_select && !(tx_mode & TXMODE_DIS_LOOP);
 wire wire_connected = cable_connected && !loopback;
@@ -327,14 +327,9 @@ task automatic csr_cmd_rx;
 			rx_csr <= rx_csr & ~8'b00011011;
 		end
 		else if (cmd[1] && cmd[3] && !cmd[0] && rx_csr[CSR_COMPLETE] && !rx_csr[CSR_ENABLE]) begin
-			// Late ISR chain race recovery: Buffer 2 completed while Buffer 1's
-			// _dma_intr was preparing Buffer 3 (SETSUPDATE | CLRCOMPLETE).
-			// Promote start/stop immediately and re-edge INT_EN_RX_DMA for Buffer 2.
-			rx_next <= rx_start;
-			rx_limit <= rx_stop;
+			// Late ISR chain race recovery: share dma_done_rx pointer load in E_IDLE
 			rx_csr[CSR_ENABLE] <= 1'b1;
-			rx_csr[CSR_SUPDATE] <= 1'b0;
-			rx_csr[CSR_COMPLETE] <= 1'b1;
+			rx_csr[CSR_SUPDATE] <= 1'b1;
 			rx_reirq <= 1'b1;
 		end
 		else begin
@@ -515,7 +510,10 @@ always @(posedge clk) begin
 
 		if (!(mb_we && be[1] && (addr[3:1] == 3'h3) && mb_wv_e[7]))
 		case (est)
-		E_IDLE: if (brx_start && brx_ready) begin
+		E_IDLE: if (rx_reirq) begin
+			dma_done_rx;
+		end
+		else if (brx_start && brx_ready) begin
 			rx_pos <= 0;
 			est <= E_BRX;
 		end
