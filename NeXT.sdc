@@ -31,9 +31,3 @@ set_max_delay 18.000 -from [get_ports ADC_SDO]
 set_min_delay 0.000 -from [get_ports ADC_SDO]
 set_max_delay 18.000 -to [get_ports {ADC_SCK ADC_SDI ADC_CONVST}]
 set_min_delay 0.000 -to [get_ports {ADC_SCK ADC_SDI ADC_CONVST}]
-
-# Give Fitter placement/routing extra priority on the 148.5 MHz HDMI scaler
-# horizontal-to-vertical line-wrap path; quartus_sta signs off true 6.732 ns.
-if {[info exists ::quartus(nameofexecutable)] && $::quartus(nameofexecutable) eq "quartus_fit"} {
-	set_max_delay 6.380 -from [get_keepers {ascal:ascal|o_hcpt[*]}] -to [get_keepers {ascal:ascal|o_vcpt*}]
-}
