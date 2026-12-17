@@ -100,7 +100,7 @@ vbuild tb_next_ddram     tb_next_ddram.sv $RTL/next_ddram.sv
 vbuild tb_next_mo        tb_next_mo.sv $RTL/next_mo.sv $HOSTSRC $HOSTINC
 vbuild tb_next_snd       tb_next_snd.sv $RTL/next_kms_snd.sv
 vbuild tb_next_snd_in    tb_next_snd_in.sv $RTL/next_snd_in.sv $RTL/next_kms_snd.sv
-vbuild tb_next_audio_adc tb_next_audio_adc.sv $RTL/next_audio_adc.sv ../sys/ltc2308.sv
+vbuild tb_next_audio_adc tb_next_audio_adc.sv $RTL/next_audio_adc.sv
 vbuild tb_next_sound_output tb_next_sound_output.sv $RTL/next_kms_snd.sv
 vbuild tb_next_adc_timing tb_next_adc_timing.sv ../sys/ltc2308.sv
 vbuild tb_next_printer   tb_next_printer.sv $RTL/next_printer.sv

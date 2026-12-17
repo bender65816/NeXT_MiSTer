@@ -20,18 +20,20 @@ initial begin
  repeat(10000)@(negedge clk);
  check(dut.raw==2048,"LTC2308 reads the serial 12-bit sample");
  check(pcm==0,"constant ADC bias produces silence");
- // Allow the 2.5 ms FIR group delay plus its step response.
+ // Allow the 2.5 ms FIR group delay plus its step response (boost=0 -> 0 dB >>>15).
  level=2304;repeat(28000)@(negedge clk);
- check(pcm>1500 && pcm<2100,"positive ADC amplitude survives averaging and DC removal");
+ check(pcm>3000 && pcm<4300,"positive ADC amplitude at 0 dB survives averaging and DC removal");
  level=1792;repeat(28000)@(negedge clk);
- check(pcm< -1500 && pcm> -2400,"negative ADC amplitude remains signed");
+ check(pcm< -3000 && pcm> -4800,"negative ADC amplitude remains signed");
  reset=1;repeat(10)@(negedge clk);level=3000;reset=0;
  repeat(10000)@(negedge clk);
  check(pcm==0,"reset reacquires a different input bias without a DC recording");
- boost=2'd2;level=3256;repeat(28000)@(negedge clk);
- check(pcm>6000 && pcm<8600,"ADC +6dB boost (>>>14) quadruples legacy level without clipping");
- boost=2'd3;level=4095;repeat(28000)@(negedge clk);
- check(pcm==16'sh7fff,"ADC +12dB boost (>>>13) saturates cleanly at +32767");
+ boost=2'd3;level=3256;repeat(28000)@(negedge clk);
+ check(pcm>1500 && pcm<2150,"ADC -6 dB attenuation (>>>16) halves 0 dB level cleanly");
+ boost=2'd1;level=3256;repeat(28000)@(negedge clk);
+ check(pcm>6000 && pcm<8600,"ADC +6 dB boost (>>>14) doubles 0 dB level without clipping");
+ boost=2'd2;level=4095;repeat(28000)@(negedge clk);
+ check(pcm==16'sh7fff,"ADC +12 dB boost (>>>13) saturates cleanly at +32767");
  check(pcm_wb==16'sh7fff,"wideband 64kHz audio_in_wb tracks and saturates cleanly at +32767");
  $display("ALL PASS");$finish;
 end

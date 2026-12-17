@@ -33,6 +33,7 @@ reg  [15:0] wdata = 0;
 wire [15:0] rdata;
 wire        int_keymouse, int_nmi, int_power;
 reg         swap_cmd_alt = 0;
+reg         osd_power = 0, osd_nmi = 0;
 
 next_kms_snd #(.CLK_HZ(1000000)) dut
 (
@@ -40,6 +41,8 @@ next_kms_snd #(.CLK_HZ(1000000)) dut
 	.ps2_key(ps2),
 	.ps2_mouse(ps2m),
 	.swap_cmd_alt(swap_cmd_alt),
+	.osd_power(osd_power),
+	.osd_nmi(osd_nmi),
 	.sel_kms(sel_kms),
 	.sel_csr(1'b0), .sel_sptr(1'b0), .sel_ptr(1'b0), .sel_ini(1'b0),
 	.addr(addr), .we(we), .be(be), .wdata(wdata), .rdata(rdata),
@@ -150,6 +153,13 @@ initial begin
 	repeat (10) @(posedge clk);
 	reset = 0;
 	repeat (10) @(posedge clk);
+
+	// Before KMS_ENABLE (0xE002 bit 1), KMS commands and keys are gated off
+	kms_cmd(8'hC6, 32'h0FFFFFF2);
+	key(1, 0, 8'h1C); key(0, 0, 8'h1C);
+	check(!int_keymouse && dut.km_dev_msk == 32'd0,
+	      "commands and keystrokes ignored while KMS_ENABLE=0");
+	kms_wr8(4'h2, 8'h02);        // KMS_ENABLE = 1
 
 	// disable all poll slots (0xF nibbles): a key event is dropped
 	// (a zero mask counts as device 0 polled, as in kms.c)
@@ -377,6 +387,7 @@ initial begin
 	reset = 0;
 	key(0, 0, 8'h09);
 	check(!int_power, "release after device reset cannot reassert power");
+	kms_wr8(4'h2, 8'h02);              // re-enable KMS_ENABLE after device reset
 
 	// Command + backquote raises INT_NMI without queueing KBD_INT, and
 	// writing NMI_RECEIVED (0x10) to KMS_Ctrl_KM clears it.
@@ -479,6 +490,39 @@ initial begin
 	key(0, 1, 8'h7C); rd_km_data(d);
 	key(0, 0, 8'h11); rd_km_data(d);
 	key(0, 1, 8'h1F); rd_km_data(d);
+
+	// F11 (8'h78) one-handed NMI, OSD NMI, OSD Power key, and masked-keyboard
+	// non-blocking queue discard (mouse behind masked keyboard still delivers!)
+	kms_cmd(8'hC5, 32'h0F000000); rd_km_data(d); // reset addr=0
+	kms_cmd(8'hC6, 32'h01FFFFF2);                // poll keyboard (0) + mouse (1)
+	key(1, 0, 8'h78); key(0, 0, 8'h78);          // F11 make/break
+	check(int_nmi && !int_keymouse, "F11 triggers one-handed INT_NMI without KBD_INT");
+	kms_wr8(4'h1, 8'h10);                        // clear NMI_RECEIVED
+	@(negedge clk);
+	check(!int_nmi, "W1C NMI_RECEIVED clears F11 INT_NMI");
+
+	@(negedge clk); osd_nmi <= 1'b1;
+	@(negedge clk); osd_nmi <= 1'b0;
+	check(int_nmi, "OSD NMI button asserts INT_NMI");
+	kms_wr8(4'h1, 8'h10);
+
+	osd_power = 1'b1; @(posedge clk);
+	check(int_power, "OSD Power key asserts INT_POWER");
+	osd_power = 1'b0; @(posedge clk);
+	check(!int_power, "OSD Power key release clears INT_POWER");
+
+	// Queue key1 (holds km_data), key2 (into km_q[0]), mouse (into km_q[1]),
+	// then mask off keyboard (1FFFFFF2) before popping km_data: key2 must be
+	// discarded without blocking mouse delivery!
+	key(1, 0, 8'h1C);                            // key1 -> km_data
+	key(0, 0, 8'h1C);                            // key2 -> km_q head
+	mouse(9'd5, 9'd0, 1'b0, 1'b0);               // mouse -> km_q behind key2
+	kms_cmd(8'hC6, 32'h1FFFFFF2);                // mask off keyboard (0), keep mouse (1)
+	rd_km_data(d);                               // consume key1
+	repeat (6) @(posedge clk);
+	check(int_keymouse, "masked keyboard entry at km_q head discarded without blocking mouse");
+	rd_km_data(d);
+	check(d[31:24] == 8'h01, "queued mouse packet delivered after masked keyboard discard");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

@@ -83,17 +83,22 @@ module next_system #(
 	input  [10:0] ps2_key,       // MiSTer keyboard events (to the KMS)
 	input  [24:0] ps2_mouse,     // MiSTer mouse packet (to the KMS)
 	input         swap_cmd_alt,  // 1 = Alt is NeXT Command, Win is NeXT Alt
+	input         osd_power,     // OSD Power key
+	input         osd_nmi,       // OSD NMI (monitor)
 
 	// boot device & SIMM configuration (to NVRAM, see next_scr)
 	input   [2:0] boot_sel,
 	input         verbose_boot,
+	input         pot_on,
 	input   [1:0] ram_cfg,        // 0 = 64MB, 1 = 32MB, 2 = 16MB, 3 = ROM auto-probe
+	input  [47:0] rom_mac,
 	input         dsp_ram96,      // 0 = 24KB (8Kx24), 1 = 96KB (32Kx24) external DSP SRAM
 	input         printer_en,     // 1 = virtual NeXT Laser Printer online, 0 = disconnected
 	input         paper_a4,       // 0 = US Letter ($08), 1 = A4 ($02)
 	input  [32:0] ts_host,       // host clock from hps_io TIMESTAMP (see next_scr)
 
 	// persistent 32-byte NVRAM host load/save interface (SD slot 6)
+	input         nv_present,
 	input         nv_active,
 	input   [4:0] nv_addr,
 	input   [7:0] nv_wdata,
@@ -101,6 +106,7 @@ module next_system #(
 	output  [7:0] nv_rdata,
 	input         nv_loaded,
 	output        nv_dirty,
+	output        nv_owned,
 
 	// external ethernet cable/backend state.  Internal loopback remains
 	// available inside next_enet_dma when this is false.
@@ -1258,7 +1264,9 @@ next_scr #(.CLK_HZ(CLK_HZ), .CLK_REAL_HZ(CLK_REAL_HZ)) scr
 	.scr1(32'h00012002),         // 25MHz NeXTcube 68040, 100ns memory (sysReg.c:54)
 	.boot_sel(boot_sel),
 	.verbose_boot(verbose_boot),
+	.pot_on(pot_on),
 	.ram_cfg(ram_cfg),
+	.rom_mac(rom_mac),
 	.ts_host(ts_host),
 	.floppy_mounted(floppy_mounted),
 	.sd_lower_mounted(sd_lower_mounted),
@@ -1270,13 +1278,15 @@ next_scr #(.CLK_HZ(CLK_HZ), .CLK_REAL_HZ(CLK_REAL_HZ)) scr
 	.scr2_0_out(scr2_0),
 	.scr2_3_out(scr2_3),
 	.rtc_powerdown(rtc_powerdown),
+	.nv_present(nv_present),
 	.nv_active(nv_active),
 	.nv_addr(nv_addr),
 	.nv_wdata(nv_wdata),
 	.nv_we(nv_we),
 	.nv_rdata(nv_rdata),
 	.nv_loaded(nv_loaded),
-	.nv_dirty(nv_dirty)
+	.nv_dirty(nv_dirty),
+	.nv_owned(nv_owned)
 );
 
 // hardclock
@@ -1407,6 +1417,8 @@ next_kms_snd #(.CLK_HZ(CLK_HZ), .CLK_REAL_HZ(CLK_REAL_HZ)) kms_snd
 	.ps2_key(ps2_key),
 	.ps2_mouse(ps2_mouse),
 	.swap_cmd_alt(swap_cmd_alt),
+	.osd_power(osd_power),
+	.osd_nmi(osd_nmi),
 	.sel_kms(io_kms),
 	.sel_csr(io_sn_csr),
 	.sel_sptr(1'b0),

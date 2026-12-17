@@ -239,6 +239,28 @@ initial begin
 	@(posedge clk);
 	check(timer.csr == 8'h80, "32-bit write to 0x02016004 preserves CSR across +6 lower-half sub-cycle");
 
+	// Single-byte MSB read (0x02016000, be=2'b10) latches low byte rem_lo so a
+	// subsequent single-byte LSB read (0x02016001, be=2'b01) after a us_tick
+	// cannot tear across 0x0200 -> 0x01FF!
+	begin : latch8_blk
+		reg [7:0] hi8, lo8;
+		timer_write(3'd0, 2'b11, 16'h0200);
+		timer_write(3'd4, 2'b10, 16'hC000); // enable + latch 0x0200
+		@(posedge clk);
+		t_sel <= 1; t_addr <= 3'd0; t_we <= 0; t_be <= 2'b10; t_rd <= 1;
+		@(posedge clk);
+		hi8 = t_rdata[15:8];
+		t_sel <= 0; t_rd <= 0;
+		// Advance > 1 us so live cur_cnt decrements from 0x0200 to 0x01FF
+		repeat (120) @(posedge clk);
+		t_sel <= 1; t_addr <= 3'd0; t_we <= 0; t_be <= 2'b01; t_rd <= 1;
+		@(posedge clk);
+		lo8 = t_rdata[7:0];
+		t_sel <= 0; t_rd <= 0;
+		check(timer.cur_cnt == 16'h01FF && {hi8, lo8} == 16'h0200,
+		      "8-bit MSB read latches rem_lo=0x00 across 0x0200->0x01FF us_tick");
+	end
+
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);
 	$finish;

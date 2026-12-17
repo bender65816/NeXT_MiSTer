@@ -51,11 +51,9 @@ assign BUTTONS = 0;
 
 // The MegaPixel display is 1120 x 832, which is 35:26 exactly (not 4:3:
 // declaring 4:3 makes the scaler squeeze 1120 columns into 1109 at 1x
-// integer scaling and blurs the one-pixel font strokes).
+// integer scaling and blurs the one-pixel font strokes).  video_freak drives
+// VIDEO_ARX/VIDEO_ARY and VGA_DE below (V-Integer default: 1:1 1120x832).
 wire [1:0] ar = status[122:121];
-
-assign VIDEO_ARX = (!ar) ? 12'd35 : (ar - 1'd1);
-assign VIDEO_ARY = (!ar) ? 12'd26 : 12'd0;
 
 `include "build_id.v"
 localparam CONF_STR = {
@@ -70,15 +68,17 @@ localparam CONF_STR = {
 	"S3,ISOCUEBINCHD,CD-ROM;",
 	"S4,IMGIMAFLPVFDFD ,Floppy;",
 	"S5,IMGMO OD ,Magneto-optical;",
-	"SC6,NVRBINRAM,NVRAM;",
+	"SC6,NVRRAM,NVRAM;",
 	"-;",
 	"O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+	"O[125:123],Scale,V-Integer,Normal,Narrower HV-Integer,Wider HV-Integer;",
 	"O[4:3],Memory,64MB,32MB,16MB;",
 	"O[15],DSP memory,24KB,96KB;",
 	"O[19:18],Laser Printer,Letter,A4,Off;",
 	"O[54:52],Network,Off,eth0,eth1,macvlan,tap0;",
 	"O[58],Ethernet cable,Connected,Disconnected;",
-	"O[65:64],Audio input,Silence,ADC 0dB,ADC +6dB,ADC +12dB;",
+	"O[16],Audio input,Silence,ADC;",
+	"O[21:20],ADC gain,0 dB,+6 dB,+12 dB,-6 dB;",
 	"O[62],Serial UART,Port A,Port B;",
 	"h1-;",
 	"h1-,MT32-pi:;",
@@ -92,9 +92,13 @@ localparam CONF_STR = {
 	"h1-;",
 	"O[57:55],Boot device,Auto,Disk,Floppy,Network,ROM Default,Optical,CD-ROM probe;",
 	"O[60],Boot display,Graphical,Verbose;",
+	"O[5],Self test,On,Off;",
 	"O[61],Command key,Win (PC),Alt (NeXT);",
 	"-;",
+	"T[10],Power key;",
+	"T[11],NMI (monitor);",
 	"R[63],Save NVRAM;",
+	"R[14],Load NVRAM;",
 	"T[0],Reset;",
 	"R[0],Reset and close OSD;",
 	"I,",
@@ -291,14 +295,16 @@ always @(posedge clk_sys) begin
 	if (rom_dl_d && !rom_download) rom_loaded <= 1'b1;
 end
 
-// Persistent 32-byte NVRAM controller (SD slot 6): auto-loads block 0 on
-// mount, preserves persisted NVRAM across resets when non-empty (or auto-
-// initializes and saves a blank mounted .nvr file), auto-saves ~1 s after
-// guest NVRAM writes, and supports manual OSD Save NVRAM (status[63]).
-wire       nv_dirty;
-reg        nv_mounted = 0, nv_ro = 0, nv_loaded = 0, nv_seen_nz = 0;
+// Persistent 32-byte NVRAM controller (SD slot 6): accepts only 32..512-byte
+// images, auto-loads block 0 on mount, auto-saves ~1 s after guest writes or
+// selective OSD delta patches only when nv_owned (valid NI_RESET==9 + 16-bit
+// checksum or blank 0x00/0xFF) or after manual Save NVRAM, and supports manual
+// Save/Load NVRAM (status[63]/status[14]).
+wire       nv_dirty, nv_owned;
+wire       nv_size_ok = (img_size >= 64'd32) && (img_size <= 64'd512);
+reg        nv_mounted = 0, nv_ro = 0, nv_loaded = 0, nv_saved = 0;
 reg        nv_busy = 0, nv_loading = 0;
-reg        nv_old_ack = 0, nv_old_save = 0, nv_old_mnt = 0;
+reg        nv_old_ack = 0, nv_old_save = 0, nv_old_load = 0, nv_old_mnt = 0;
 reg        nv_save_pend = 0;
 reg [24:0] nv_save_tmr = 0;
 reg  [4:0] nv_rst_cnt = 0;
@@ -308,20 +314,20 @@ wire       nv_we = nv_busy && nv_loading && sd_ack_v[6] && sd_buff_wr &&
 always @(posedge clk_sys) begin
 	nv_old_ack  <= sd_ack_v[6];
 	nv_old_save <= status[63];
+	nv_old_load <= status[14];
 	nv_old_mnt  <= nvimg_mounted[0];
 	if (nv_rst_cnt != 5'd0) nv_rst_cnt <= nv_rst_cnt - 5'd1;
 
 	if (nvimg_mounted[0] && !nv_old_mnt) begin
-		nv_mounted   <= (img_size >= 64'd32);
+		nv_mounted   <= nv_size_ok;
 		nv_ro        <= img_readonly;
 		nv_loaded    <= 1'b0;
+		nv_saved     <= 1'b0;
 		nv_save_pend <= 1'b0;
 		nv_save_tmr  <= 25'd0;
 	end
 
-	if (nv_we && (sd_buff_dout != 8'h00)) nv_seen_nz <= 1'b1;
-
-	if (nv_dirty && nv_mounted && !nv_ro) begin
+	if (nv_dirty && nv_mounted && !nv_ro && (nv_owned || nv_saved)) begin
 		nv_save_pend <= 1'b1;
 		nv_save_tmr  <= 25'd28000000;
 	end else if (nv_save_pend && (nv_save_tmr != 25'd0)) begin
@@ -334,11 +340,11 @@ always @(posedge clk_sys) begin
 	end
 
 	if (!nv_busy) begin
-		if (nvimg_mounted[0] && !nv_old_mnt && (img_size >= 64'd32)) begin
+		if ((nvimg_mounted[0] && !nv_old_mnt && nv_size_ok) ||
+		    (status[14] && !nv_old_load && nv_mounted)) begin
 			nv_busy    <= 1'b1;
 			nv_loading <= 1'b1;
 			nv_sd_rd   <= 1'b1;
-			nv_seen_nz <= 1'b0;
 		end else if (((status[63] && !nv_old_save) ||
 		              (nv_save_pend && (nv_save_tmr == 25'd0))) &&
 		             nv_mounted && !nv_ro) begin
@@ -346,6 +352,7 @@ always @(posedge clk_sys) begin
 			nv_loading   <= 1'b0;
 			nv_sd_wr     <= 1'b1;
 			nv_save_pend <= 1'b0;
+			if (status[63] && !nv_old_save) nv_saved <= 1'b1;
 		end
 	end else if (nv_old_ack && !sd_ack_v[6]) begin
 		nv_busy <= 1'b0;
@@ -353,31 +360,31 @@ always @(posedge clk_sys) begin
 			nv_loaded <= 1'b1;
 		end else begin
 			nv_loading <= 1'b0;
-			nv_loaded  <= nv_seen_nz;
+			nv_loaded  <= nv_owned;
 			nv_rst_cnt <= 5'h1F;
-			if (!nv_seen_nz && nv_mounted && !nv_ro) begin
-				nv_save_pend <= 1'b1;
-				nv_save_tmr  <= 25'd28000000;
-			end
 		end
 	end
 end
 
-// Registered so the net can ride a global network (NeXT.qsf GLOBAL_SIGNAL):
-// it fans out to some 5,500 registers and was the largest net on ordinary
-// routing in a design whose peak interconnect usage sits at 95%.
+reg       osd_nmi_d   = 1'b0;
 reg [1:0] rst_sync   = 2'b11;
 reg [1:0] pll_lock_s = 2'b00;
 reg       ddram_reset = 1;
 reg       reset       = 1;
 reg [1:0] ram_cfg_r   = 2'd0;
+reg       pot_on_r    = 1'b1;
+wire      osd_nmi_stb = status[11] & ~osd_nmi_d;
 always @(posedge clk_sys) begin
+	osd_nmi_d   <= status[11];
 	rst_sync    <= {rst_sync[0], RESET};
 	pll_lock_s  <= {pll_lock_s[0], pll_locked};
 	ddram_reset <= rst_sync[1] | ~pll_lock_s[1];
 	reset       <= rst_sync[1] | ~pll_lock_s[1] | status[0] | buttons[1] |
 	               rom_download | rom_dl_req | ~rom_loaded | (nv_rst_cnt != 5'd0);
-	if (reset) ram_cfg_r <= status[4:3];
+	if (reset) begin
+		ram_cfg_r <= status[4:3];
+		pot_on_r  <= ~status[5];
+	end
 end
 
 // Codec sound input (CHANNEL_SOUNDIN 0x80 + LTC2308 ADC 321-tap M10K FIR) is
@@ -391,7 +398,7 @@ assign adc_audio_in_wb = 16'sd0;
 localparam SND_IN_EN = 1;
 next_audio_adc #(.CLK_REAL_HZ(28000000)) adc_input
 (
-	.clk(clk_sys), .reset(reset), .boost(status[65:64]),
+	.clk(clk_sys), .reset(reset), .boost(status[21:20]),
 	.ADC_BUS(ADC_BUS), .audio_in(adc_audio_in), .audio_in_wb(adc_audio_in_wb)
 );
 `endif
@@ -599,13 +606,18 @@ next_system #(
 	.ps2_key(ps2_key),
 	.ps2_mouse(ps2_mouse),
 	.swap_cmd_alt(status[61]),
+	.osd_power(status[10]),
+	.osd_nmi(osd_nmi_stb),
 	.boot_sel(status[57:55]),
 	.verbose_boot(status[60]),
+	.pot_on(pot_on_r),
 	.ram_cfg(ram_cfg_r),
+	.rom_mac(rom_mac),
 	.dsp_ram96(status[15]),
 	.printer_en(status[19:18] != 2'd2),
 	.paper_a4(status[19:18] == 2'd1),
 	.ts_host(TIMESTAMP),
+	.nv_present(nv_mounted),
 	.nv_active(nv_busy),
 	.nv_addr(sd_buff_addr[4:0]),
 	.nv_wdata(sd_buff_dout),
@@ -613,6 +625,7 @@ next_system #(
 	.nv_rdata(nv_rdata),
 	.nv_loaded(nv_loaded),
 	.nv_dirty(nv_dirty),
+	.nv_owned(nv_owned),
 	.enet_connected(enet_connected),
 
 	.oimg_mounted(oimg_mounted),
@@ -680,8 +693,8 @@ next_system #(
 	.ram_line_pending_tag(ram_line_pending_tag),
 
 	.led(led),
-	.audio_in((|status[65:64]) ? adc_audio_in : 16'sd0),
-	.audio_in_wb((|status[65:64]) ? adc_audio_in_wb : 16'sd0),
+	.audio_in(status[16] ? adc_audio_in : 16'sd0),
+	.audio_in_wb(status[16] ? adc_audio_in_wb : 16'sd0),
 	.audio_l(audio_l),
 	.audio_r(audio_r),
 
@@ -895,7 +908,28 @@ next_enet_bridge #(.CLK_HZ(28000000)) enet_bridge
 assign CLK_VIDEO = clk_vid;
 assign CE_PIXEL  = 1;
 
-assign VGA_DE = ~(hblank | vblank);
+wire vga_de_in   = ~(hblank | vblank);
+wire [2:0] scale = (status[125:123] == 3'd0) ? 3'd1 :
+                   (status[125:123] == 3'd1) ? 3'd0 : status[125:123];
+
+video_freak video_freak
+(
+	.CLK_VIDEO(clk_vid),
+	.CE_PIXEL(1'b1),
+	.VGA_VS(vsync),
+	.HDMI_WIDTH(HDMI_WIDTH),
+	.HDMI_HEIGHT(HDMI_HEIGHT),
+	.VGA_DE(VGA_DE),
+	.VIDEO_ARX(VIDEO_ARX),
+	.VIDEO_ARY(VIDEO_ARY),
+	.VGA_DE_IN(vga_de_in),
+	.ARX((!ar) ? 12'd35 : (ar - 1'd1)),
+	.ARY((!ar) ? 12'd26 : 12'd0),
+	.CROP_SIZE(12'd0),
+	.CROP_OFF(5'd0),
+	.SCALE(scale)
+);
+
 assign VGA_HS = hsync;
 assign VGA_VS = vsync;
 assign VGA_R  = gray;

@@ -682,6 +682,98 @@ initial begin
 	wr_reg(2'd1, 8'h01, 8'h00);
 	wr_dma_csr(32'h00100000);
 
+	// 11. Wave 5D SCC parity:
+	//   (a) 0x02018004..7 byte replication & 10 MHz RTxC mode 1
+	//   (b) BRG Zero-Count (RR0[1] + WR15[1] Ext/Status IRQ)
+	//   (c) Special Receive Condition IRQ (WR1[4:3]=11, RR2B vector 111) + sticky RR1
+	//   (d) 64-byte M10K RX FIFO + WR3[5] /RTS watermark (>=48 deassert, <=16 release)
+	wr_clk8(8'h05); // RTxCA = mode 1 (10 MHz), RTxCB = mode 1 (10 MHz)
+	@(posedge clk);
+	sel <= 1; addr2 <= 1; addr1 <= 1; we <= 0; be <= 2'b11;
+	@(posedge clk);
+	check(rdata == 16'h0505, "0x02018004..7 replicates clksel across all 4 byte lanes");
+	sel <= 0; addr2 <= 0; addr1 <= 0;
+
+	// (b) BRG Zero-Count on 10 MHz RTxCA: WR14[1]=0 (RTxC), WR14[0]=1, TC=1, WR15[1]=1, WR1[0]=1, MIE=1
+	wr_reg(2'd1, 8'h09, 8'hC0);
+	repeat (4) @(posedge clk);
+	wr_reg(2'd1, 8'h0C, 8'h01);
+	wr_reg(2'd1, 8'h0D, 8'h00);
+	wr_reg(2'd1, 8'h0F, 8'h02); // ZC IE = 1
+	wr_reg(2'd1, 8'h01, 8'h01); // Ext/Status IE = 1
+	wr_reg(2'd1, 8'h09, 8'h08); // MIE = 1
+	wr_reg(2'd1, 8'h0E, 8'h01); // BRG on, source = RTxC (10 MHz)
+	repeat (40) @(posedge clk);
+	rd8(2'd1, v);
+	check(int_scc && (v & 8'h02) != 8'h00, "10 MHz RTxC BRG Zero-Count latches RR0[1] and raises Ext/Status INT_SCC");
+	wr_reg(2'd1, 8'h0F, 8'h00);
+	wr8(2'd1, 8'h10);           // Reset Ext/Status Interrupts
+
+	// (c) Special RX Condition IRQ (WR1[4:3]=11 + WR1[2]=1 parity special) + sticky RR1[4]
+	//     Ch A transmits 8E1 (even parity) -> Ch B expects 8O1 (odd parity) -> parity error!
+	ext_cross = 1;
+	wr_clk8(8'h30);             // PCLK = 10 MHz
+	wr_reg(2'd1, 8'h09, 8'hC0);
+	repeat (4) @(posedge clk);
+	wr_reg(2'd1, 8'h04, 8'h47); // Ch A: x16, 1 stop, EVEN parity enabled
+	wr_reg(2'd1, 8'h0B, 8'h50);
+	wr_reg(2'd1, 8'h0C, 8'h00);
+	wr_reg(2'd1, 8'h0D, 8'h00);
+	wr_reg(2'd1, 8'h0E, 8'h03);
+	wr_reg(2'd1, 8'h05, 8'hEA);
+
+	wr_reg(2'd0, 8'h04, 8'h45); // Ch B: x16, 1 stop, ODD parity enabled
+	wr_reg(2'd0, 8'h0B, 8'h50);
+	wr_reg(2'd0, 8'h0C, 8'h00);
+	wr_reg(2'd0, 8'h0D, 8'h00);
+	wr_reg(2'd0, 8'h0E, 8'h03);
+	wr_reg(2'd0, 8'h03, 8'hC1);
+	wr_reg(2'd0, 8'h01, 8'h1C); // WR1[4:3]=11 (Special RX only), WR1[2]=1 (Parity is Special)
+	wr_reg(2'd1, 8'h02, 8'h40); // base vector 0x40
+	wr_reg(2'd1, 8'h09, 8'h08); // MIE=1, status low
+
+	wr8(2'd3, 8'h55);           // send 0x55 with EVEN parity -> Ch B sees ODD parity error!
+	repeat (2500) @(posedge clk);
+	rd_reg(2'd0, 8'h02, v);     // RR2B status low: Ch B Special RX = 3'b011 -> 0x46
+	rd_reg(2'd0, 8'h01, v2);    // RR1B bit 4 = parity error
+	check(int_scc && v == 8'h46 && (v2 & 8'h10) != 8'h00,
+	      "Special RX Condition (WR1=0x1C) raises INT_SCC with RR2B=0x46 and RR1[4]=1");
+	rd8(2'd2, v);               // drain byte
+	// Switch Ch A to ODD parity and send clean byte: sticky RR1[4] must remain 1 until WR0 Error Reset!
+	wr_reg(2'd1, 8'h04, 8'h45);
+	wr8(2'd3, 8'h33);
+	repeat (2500) @(posedge clk);
+	rd8(2'd2, v);
+	rd_reg(2'd0, 8'h01, v2);
+	check((v2 & 8'h10) != 8'h00, "RR1[4] parity error remains sticky across subsequent clean character");
+	wr8(2'd0, 8'h30);           // WR0 Error Reset (3'b110)
+	rd_reg(2'd0, 8'h01, v2);
+	check((v2 & 8'h10) == 8'h00 && !int_scc, "WR0 Error Reset clears sticky RR1[4] and releases Special RX INT_SCC");
+
+	// (d) 64-byte M10K RX FIFO + WR3[5] Auto-Enable /RTS watermark (>=48 deassert, <=16 release)
+	wr_reg(2'd1, 8'h04, 8'h44); // 8N1
+	wr_reg(2'd0, 8'h04, 8'h44);
+	wr_reg(2'd0, 8'h01, 8'h00);
+	wr_reg(2'd0, 8'h03, 8'hE1); // RX 8b + Auto Enables (WR3[5]=1) + Rx Enable
+	wr_reg(2'd0, 8'h05, 8'hE2); // RTS=1 -> rtsb_n starts active-low (0)
+	repeat (4) @(posedge clk);
+	check(rtsb_n == 1'b0, "Auto-Enable /RTS asserted (0) while 64B RX FIFO is below high-water mark");
+	begin : fifo64_blk
+		integer bi;
+		for (bi = 0; bi < 50; bi = bi + 1) begin
+			wr8(2'd3, bi[7:0]);
+			repeat (2000) @(posedge clk);
+		end
+		check(rtsb_n == 1'b1, "64B RX FIFO >= 48 bytes auto-deasserts /RTS (1) for hardware flow control");
+		for (bi = 0; bi < 34; bi = bi + 1) begin
+			rd8(2'd2, v);
+			if (v != bi[7:0]) errors = errors + 1;
+		end
+		repeat (4) @(posedge clk);
+		check(rtsb_n == 1'b0, "Draining 64B RX FIFO to <= 16 bytes re-asserts /RTS (0) with zero data loss");
+		for (bi = 34; bi < 50; bi = bi + 1) rd8(2'd2, v);
+	end
+
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);
 	$finish;
