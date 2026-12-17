@@ -23,6 +23,7 @@ reg         scr2_dsp_unpkd   = 0;
 reg   [1:0] scr2_dsp_mode    = 2'd1;
 reg         scr2_dsp_int_en  = 0;
 reg         scr2_dsp_mem_dis = 0;
+reg         dsp_ram96        = 1;
 reg         bmap_hreq_en     = 0;
 reg         bmap_txdn_en     = 0;
 
@@ -56,6 +57,7 @@ next_dsp56001 #(.CLK_REAL_HZ(705600), .EXT_AW(15)) dut
 	.scr2_dsp_mode(scr2_dsp_mode),
 	.scr2_dsp_int_en(scr2_dsp_int_en),
 	.scr2_dsp_mem_dis(scr2_dsp_mem_dis),
+	.dsp_ram96(dsp_ram96),
 	.bmap_hreq_en(bmap_hreq_en),
 	.bmap_txdn_en(bmap_txdn_en),
 	.m_req(m_req),
@@ -244,6 +246,14 @@ initial begin
 	prog[9'h000] = 24'h0C0040; // JMP $0040 (leave $0002..$003F vectors clear)
 	prog[9'h00A] = 24'h205F00; // IRQB ($000A) Fast Interrupt: MOVE (R7)+
 	prog[9'h00B] = 24'h000000; // NOP
+	prog[9'h00C] = 24'h205A00; // SSI RX ($000C) Fast Interrupt: MOVE (R2)+
+	prog[9'h00D] = 24'h08452F; // MOVEP X:$FFEF, X1 (pop RDF)
+	prog[9'h00E] = 24'h205B00; // SSI RX Exc ($000E, ROE) Fast: MOVE (R3)+
+	prog[9'h00F] = 24'h0AAD0F; // BCLR #15, X:$FFED (mask RIE after ROE observed)
+	prog[9'h010] = 24'h205800; // SSI TX ($0010) Fast Interrupt: MOVE (R0)+
+	prog[9'h011] = 24'h08CE2F; // MOVEP Y0, X:$FFEF (clear TDE)
+	prog[9'h012] = 24'h205900; // SSI TX Exc ($0012, TUE) Fast: MOVE (R1)+
+	prog[9'h013] = 24'h0AAD0E; // BCLR #14, X:$FFED (mask TIE after TUE observed)
 	prog[9'h01C] = 24'h205D00; // SCI Timer ($001C) Fast Interrupt: MOVE (R5)+
 	prog[9'h01D] = 24'h000000; // NOP
 	prog[9'h024] = 24'h205E00; // Host Cmd default ($0024, CVR=$12) Fast: MOVE (R6)+
@@ -447,13 +457,17 @@ initial begin
 	prog[k[8:0]] = 24'h45F400; k = k + 1; // MOVE #$666666, X1
 	prog[k[8:0]] = 24'h666666; k = k + 1;
 	prog[k[8:0]] = 24'h200065; k = k + 1; // CMP X1, A
-	prog[k[8:0]] = 24'h0EA156; k = k + 1; // JEQ $00C6 (report R6 & R7)
+	prog[k[8:0]] = 24'h0EA158; k = k + 1; // JEQ $0158 (report R6 & R7)
+	prog[k[8:0]] = 24'h45F400; k = k + 1; // MOVE #$888888, X1
+	prog[k[8:0]] = 24'h888888; k = k + 1;
+	prog[k[8:0]] = 24'h200065; k = k + 1; // CMP X1, A
+	prog[k[8:0]] = 24'h0EA180; k = k + 1; // JEQ $0180 (Wave 5B parity tests)
 
-	// Default command: X0 = count of words to echo (HRX + 0x10 -> HTX) using DO X0, $00C2
-	prog[k[8:0]] = 24'h45F400; k = k + 1; // $00BA: MOVE #$000010, X1
-	prog[k[8:0]] = 24'h000010; k = k + 1; // $00BB
-	prog[k[8:0]] = 24'h06C400; k = k + 1; // $00BC: DO X0, $00C2
-	prog[k[8:0]] = 24'h000152; k = k + 1; // $00BD
+	// Default command: X0 = count of words to echo (HRX + 0x10 -> HTX) using DO X0, $0156
+	prog[k[8:0]] = 24'h45F400; k = k + 1; // MOVE #$000010, X1
+	prog[k[8:0]] = 24'h000010; k = k + 1;
+	prog[k[8:0]] = 24'h06C400; k = k + 1; // DO X0, $0156
+	prog[k[8:0]] = 24'h000156; k = k + 1;
 	prog[k[8:0]] = 24'h0D0120; k = k + 1; // $00BE: JSR recv_x0
 	prog[k[8:0]] = 24'h200041; k = k + 1; // $00BF: TFR X0, A
 	prog[k[8:0]] = 24'h200060; k = k + 1; // $00C0: ADD X1, A
@@ -461,8 +475,8 @@ initial begin
 	prog[k[8:0]] = 24'h000000; k = k + 1; // $00C2: NOP (LA of DO loop!)
 	prog[k[8:0]] = 24'h0C0140; k = k + 1; // $00C3: JMP $00B0
 
-	// $00C6: send R6, R7, and Y1
-	k = 32'h156;
+	// $0158: send R6, R7, and Y1
+	k = 32'h158;
 	prog[k[8:0]] = 24'h22CC00; k = k + 1; // MOVE R6, A1
 	prog[k[8:0]] = 24'h0D0128; k = k + 1;
 	prog[k[8:0]] = 24'h22EC00; k = k + 1; // MOVE R7, A1
@@ -493,6 +507,129 @@ initial begin
 	prog[k[8:0]] = 24'h000170; k = k + 1; // $00E1
 	prog[k[8:0]] = 24'h084C2F; k = k + 1; // MOVEP X:$FFEF, A1 (SSI_RX)
 	prog[k[8:0]] = 24'h0D0128; k = k + 1; // send SSI_RX to host
+	prog[k[8:0]] = 24'h0C0140; k = k + 1;
+
+	// $0180: Wave 5B tests:
+	//   (A) 24KB runtime ext SRAM A15=0 8K wrap & A15=1 4K X/Y/P aliasing
+	//   (B) Side-effect-free $003E illegal traps (mode-6 PC+1, no Rn post-inc, unmapped opcodes8h)
+	//   (C) SSI SCKD=1 internal clock, Network stereo L/R framing, SHFD=1, ROE ($000E) + TUE ($0012) + two-step clear
+	k = 32'h180;
+	// (A) dsp_ram96=0 (24 KB): X:$1234 aliases X:$3234; X:$8250 == P:$1250; Y:$8250 == P:$0250
+	prog[k[8:0]] = 24'h54F400; k = k + 1; // MOVE #$DEAD24, A1
+	prog[k[8:0]] = 24'hDEAD24; k = k + 1;
+	prog[k[8:0]] = 24'h547000; k = k + 1; // MOVE A1, X:$1234
+	prog[k[8:0]] = 24'h001234; k = k + 1;
+	prog[k[8:0]] = 24'h54F000; k = k + 1; // MOVE X:$3234, A1 (8K wrap -> $DEAD24)
+	prog[k[8:0]] = 24'h003234; k = k + 1;
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h54F400; k = k + 1; // MOVE #$AA2400, A1
+	prog[k[8:0]] = 24'hAA2400; k = k + 1;
+	prog[k[8:0]] = 24'h547000; k = k + 1; // MOVE A1, X:$8250 (upper 4K -> ext $1250)
+	prog[k[8:0]] = 24'h008250; k = k + 1;
+	prog[k[8:0]] = 24'h54F400; k = k + 1; // MOVE #$BB2400, A1
+	prog[k[8:0]] = 24'hBB2400; k = k + 1;
+	prog[k[8:0]] = 24'h5C7000; k = k + 1; // MOVE A1, Y:$8250 (lower 4K -> ext $0250)
+	prog[k[8:0]] = 24'h008250; k = k + 1;
+	prog[k[8:0]] = 24'h07F08C; k = k + 1; // MOVEM P:$1250, A1 -> expect $AA2400
+	prog[k[8:0]] = 24'h001250; k = k + 1;
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h07F08C; k = k + 1; // MOVEM P:$0250, A1 -> expect $BB2400
+	prog[k[8:0]] = 24'h000250; k = k + 1;
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+
+	// (B) Side-effect-free $003E illegal traps: R4=0, R0=$55, R5=$33, X0=$77
+	prog[k[8:0]] = 24'h340000; k = k + 1; // MOVE #0, R4
+	prog[k[8:0]] = 24'h305500; k = k + 1; // MOVE #$55, R0
+	prog[k[8:0]] = 24'h353300; k = k + 1; // MOVE #$33, R5
+	prog[k[8:0]] = 24'h247700; k = k + 1; // MOVE #$77, X0
+	prog[k[8:0]] = 24'h000000; k = k + 1; // NOP (AGU settle)
+	prog[k[8:0]] = 24'h44F008; k = k + 1; // illegal parallel mode-6 + ALU op 0x08 (must NOT skip next word!)
+	prog[k[8:0]] = 24'h44D80C; k = k + 1; // illegal parallel (R0)+ + ALU op 0x0C (must NOT inc R0 or clobber X0!)
+	prog[k[8:0]] = 24'hC1D815; k = k + 1; // illegal dual PM_8 (R0)+,(R5)+ + ALU op 0x15 (must NOT inc R0 or R5!)
+	prog[k[8:0]] = 24'h000009; k = k + 1; // unmapped non-parallel C_OPCODE8H_0 -> $003E
+	prog[k[8:0]] = 24'h010000; k = k + 1; // unmapped non-parallel C_UNDEFINED  -> $003E
+	prog[k[8:0]] = 24'h000000; k = k + 1; // NOP (allow last fast vector $003E to complete)
+	prog[k[8:0]] = 24'h228C00; k = k + 1; // MOVE R4, A1 -> expect 5 ($003E traps)
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h220C00; k = k + 1; // MOVE R0, A1 -> expect $000055
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h22AC00; k = k + 1; // MOVE R5, A1 -> expect $000033
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h208C00; k = k + 1; // MOVE X0, A1 -> expect $770000
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+
+	// (C1) SSI SCKD=1 internal clock + Network mode stereo L/R framing (CRA=$4100: WL=16b, DC=1, PM=0)
+	prog[k[8:0]] = 24'h08F4AD; k = k + 1; // MOVEP #$0000, X:$FFED (disable SSI first)
+	prog[k[8:0]] = 24'h000000; k = k + 1;
+	prog[k[8:0]] = 24'h08F4AC; k = k + 1; // MOVEP #$4100, X:$FFEC (CRA: WL=2 16b, DC=1 2-slot, PM=0)
+	prog[k[8:0]] = 24'h004100; k = k + 1;
+	prog[k[8:0]] = 24'h54F400; k = k + 1; // MOVE #$135700, A1 (Left sample)
+	prog[k[8:0]] = 24'h135700; k = k + 1;
+	prog[k[8:0]] = 24'h08CC2F; k = k + 1; // preload TX before TE=1
+	prog[k[8:0]] = 24'h08F4AD; k = k + 1; // MOVEP #$1820, X:$FFED (TE=1, MODE=1 Network, SCKD=1)
+	prog[k[8:0]] = 24'h001820; k = k + 1;
+	// Wait for TDE=1 (Left shifted out on TFS frame sync), load Right sample $246800, wait TDE=1 again
+	prog[k[8:0]] = 24'h0AAE86; k = k + 1; // JCLR #6, X:$FFEE, self
+	prog[k[8:0]] = {8'd0, k[15:0] - 16'd1}; k = k + 1;
+	prog[k[8:0]] = 24'h54F400; k = k + 1; // MOVE #$246800, A1 (Right sample)
+	prog[k[8:0]] = 24'h246800; k = k + 1;
+	prog[k[8:0]] = 24'h08CC2F; k = k + 1; // MOVEP A1, X:$FFEF
+	prog[k[8:0]] = 24'h0AAE86; k = k + 1; // JCLR #6, X:$FFEE, self (Right shifted out -> ssi_audio_l/r updated!)
+	prog[k[8:0]] = {8'd0, k[15:0] - 16'd1}; k = k + 1;
+	prog[k[8:0]] = 24'h0D0128; k = k + 1; // notify host stereo frame is latched!
+
+	// (C2) SSI SHFD=1 + WL=0 (8-bit) RX bit-reversal + ROE/TUE vectors ($000E/$0012) + two-step clear
+	prog[k[8:0]] = 24'h08F4AD; k = k + 1; // MOVEP #$0000, X:$FFED (reset RE/TE -> clears RDF/ROE)
+	prog[k[8:0]] = 24'h000000; k = k + 1;
+	prog[k[8:0]] = 24'h08F4AC; k = k + 1; // MOVEP #$0001, X:$FFEC (CRA: WL=0 8b, DC=0, PM=1 -> 32 clks/word)
+	prog[k[8:0]] = 24'h000001; k = k + 1;
+	prog[k[8:0]] = 24'h08F4AD; k = k + 1; // MOVEP #$2060, X:$FFED (RE=1, MODE=0, SHFD=1, SCKD=1)
+	prog[k[8:0]] = 24'h002060; k = k + 1;
+	// Let 2 words arrive without reading RX so 1st word is preserved and 2nd sets ROE=1!
+	prog[k[8:0]] = 24'h0650A0; k = k + 1; // REP #80 (> 2 words = 64 clks)
+	prog[k[8:0]] = 24'h000000; k = k + 1; // NOP
+	// Enable SSI IPL=2 in IPR + RIE=1 -> should vector to P:$000E (R3++) because ROE=1!
+	prog[k[8:0]] = 24'h320000; k = k + 1; // MOVE #0, R2 ($000C counter)
+	prog[k[8:0]] = 24'h330000; k = k + 1; // MOVE #0, R3 ($000E ROE counter)
+	prog[k[8:0]] = 24'h310000; k = k + 1; // MOVE #0, R1 ($0012 TUE counter)
+	prog[k[8:0]] = 24'h08F4BF; k = k + 1; // MOVEP #$AC30, X:$FFFF (IPR: SSI=2, SCI=2, HI=3, IRQB=2)
+	prog[k[8:0]] = 24'h00AC30; k = k + 1;
+	prog[k[8:0]] = 24'h08F4AD; k = k + 1; // MOVEP #$A060, X:$FFED (RIE=1, RE=1, SHFD=1, SCKD=1)
+	prog[k[8:0]] = 24'h00A060; k = k + 1;
+	// Wait until ISR at $000E increments R3 and masks RIE (or stop RE now after 8 clks)
+	prog[k[8:0]] = 24'h0608A0; k = k + 1; // REP #8
+	prog[k[8:0]] = 24'h000000; k = k + 1; // NOP
+	// Note: BCLR #15, X:$FFED is $0AFDAD? Wait: let's read RX without reading SSISR first: ROE must STAY 1!
+	prog[k[8:0]] = 24'h084C2F; k = k + 1; // MOVEP X:$FFEF, A1 (read preserved 1st word; SSISR not read yet!)
+	prog[k[8:0]] = 24'h0D0128; k = k + 1; // send preserved SHFD=1 8-bit RX word (expect $00005A for audio_in=$5A40)
+	prog[k[8:0]] = 24'h084C2E; k = k + 1; // MOVEP X:$FFEE, A1 (1st step of two-step clear: read SSISR while ROE=1!)
+	prog[k[8:0]] = 24'h0D0128; k = k + 1; // send SSISR (expect bit 5 ROE == 1!)
+	prog[k[8:0]] = 24'h084C2F; k = k + 1; // MOVEP X:$FFEF, A1 (2nd step: read RX -> clears ROE!)
+	prog[k[8:0]] = 24'h084C2E; k = k + 1; // MOVEP X:$FFEE, A1 (read SSISR again -> bit 5 ROE == 0!)
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h226C00; k = k + 1; // MOVE R3, A1 -> expect >= 1 ($000E ROE vector fired, not $000C!)
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h224C00; k = k + 1; // MOVE R2, A1 -> expect 0 ($000C did NOT fire while ROE=1!)
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+
+	// (C3) Test TUE ($0012 -> R1++) + two-step SSISR -> TX clear
+	prog[k[8:0]] = 24'h08F4AD; k = k + 1; // MOVEP #$1020, X:$FFED (TE=1, SCKD=1, TIE=0)
+	prog[k[8:0]] = 24'h001020; k = k + 1;
+	prog[k[8:0]] = 24'h0650A0; k = k + 1; // REP #80 (> 2 words without writing TX -> 1st shifts out, 2nd sets TUE=1!)
+	prog[k[8:0]] = 24'h000000; k = k + 1; // NOP
+	prog[k[8:0]] = 24'h08F4AD; k = k + 1; // MOVEP #$5020, X:$FFED (TIE=1, TE=1, SCKD=1 -> vectors to $0012 R1++!)
+	prog[k[8:0]] = 24'h005020; k = k + 1;
+	prog[k[8:0]] = 24'h0608A0; k = k + 1; // REP #8
+	prog[k[8:0]] = 24'h000000; k = k + 1; // NOP
+	prog[k[8:0]] = 24'h084C2E; k = k + 1; // MOVEP X:$FFEE, A1 (read SSISR while TUE=1 -> arms tue_seen)
+	prog[k[8:0]] = 24'h0D0128; k = k + 1; // send SSISR (expect bit 4 TUE == 1)
+	prog[k[8:0]] = 24'h08CC2F; k = k + 1; // MOVEP A1, X:$FFEF (write TX -> clears TUE!)
+	prog[k[8:0]] = 24'h08F4AD; k = k + 1; // MOVEP #$0000, X:$FFED (disable SSI)
+	prog[k[8:0]] = 24'h000000; k = k + 1;
+	prog[k[8:0]] = 24'h084C2E; k = k + 1; // MOVEP X:$FFEE, A1 (verify TUE == 0)
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
+	prog[k[8:0]] = 24'h222C00; k = k + 1; // MOVE R1, A1 -> expect >= 1 ($0012 TUE vector fired!)
+	prog[k[8:0]] = 24'h0D0128; k = k + 1;
 	prog[k[8:0]] = 24'h0C0140; k = k + 1;
 	prog_len = k;
 
@@ -661,8 +798,37 @@ initial begin
 	repeat (40) @(posedge clk);
 	check(!int_dsp_l4, "Port C PCD[1]=1 releases INT_DSP_L4");
 	check(rxw == 24'h5A4000, "SSI 16-bit RX shifted audio_in=0x5A40 into upper 16 bits of 24-bit word");
-	check(ssi_audio_l == 16'sh3456 || ssi_audio_r == 16'sh3456,
-	      "SSI 16-bit TX drove 0x3456 onto ssi_audio output");
+	check(ssi_audio_l == 16'sh3456 && ssi_audio_r == 16'sh3456,
+	      "SSI Normal-mode 16-bit TX duplicated 0x3456 across ssi_audio_l and ssi_audio_r");
+
+	// 9. Wave 5B parity tests: runtime 24KB SRAM map, side-effect-free $003E traps,
+	//    SCKD=1 Network stereo L/R framing, SHFD=1, ROE ($000E) & TUE ($0012) + two-step clear
+	dsp_ram96 = 1'b0;
+	audio_in  = 16'hB240; // non-palindromic upper byte 0xB2 (1011_0010) -> bitrev = 0x4D (0100_1101)
+	host_tx24_atomic(24'h888888);
+	host_rx24_atomic(rxw); check(rxw == 24'hDEAD24, "24KB runtime mode wraps A15=0 X:$3234 -> X:$1234 (8K words)");
+	host_rx24_atomic(rxw); check(rxw == 24'hAA2400, "24KB runtime mode maps A15=1 X:$8250 to upper 4K (P:$1250)");
+	host_rx24_atomic(rxw); check(rxw == 24'hBB2400, "24KB runtime mode maps A15=1 Y:$8250 to lower 4K (P:$0250)");
+	dsp_ram96 = 1'b1;
+
+	host_rx24_atomic(rxw); check(rxw == 24'h000005, "All 5 illegal parallel & non-parallel opcodes trapped to P:$003E");
+	host_rx24_atomic(rxw); check(rxw == 24'h000055, "Illegal parallel (R0)+ and PM_8 left R0=0x0055 untouched");
+	host_rx24_atomic(rxw); check(rxw == 24'h000033, "Illegal dual PM_8 (R5)+ left R5=0x0033 untouched");
+	host_rx24_atomic(rxw); check(rxw == 24'h770000, "Illegal parallel moves left X0=0x770000 untouched");
+
+	host_rx24_atomic(rxw);
+	check(ssi_audio_l == 16'sh1357 && ssi_audio_r == 16'sh2468,
+	      "SSI SCKD=1 Network mode framed Left=0x1357 and Right=0x2468 onto ssi_audio_l/r");
+
+	host_rx24_atomic(rxw); check(rxw == 24'h00004D, "SSI SHFD=1 + WL=8b bit-reversed 0xB20000 -> 0x00004D and ROE preserved 1st word");
+	host_rx24_atomic(rxw); check(rxw[5] == 1'b1,    "Single-step RX read without prior SSISR read kept ROE=1");
+	host_rx24_atomic(rxw); check(rxw[5] == 1'b0,    "Two-step SSISR -> RX read cleared ROE=0");
+	host_rx24_atomic(rxw); check(rxw >= 24'h000001, "SSI RX overrun vectored to P:$000E (R3 >= 1)");
+	host_rx24_atomic(rxw); check(rxw == 24'h000000, "SSI RX overrun did not vector to normal P:$000C");
+
+	host_rx24_atomic(rxw); check(rxw[4] == 1'b1,    "SSI TX underrun set SSISR.TUE=1");
+	host_rx24_atomic(rxw); check(rxw[4] == 1'b0,    "Two-step SSISR -> TX write cleared TUE=0");
+	host_rx24_atomic(rxw); check(rxw >= 24'h000001, "SSI TX underrun vectored to P:$0012 (R1 >= 1)");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

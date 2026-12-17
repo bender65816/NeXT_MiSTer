@@ -41,6 +41,7 @@ module next_dsp56001 #(
 	input   [1:0] scr2_dsp_mode,      // (~scr2_0[4:3]) & 2'b11 -> MODB:MODA
 	input         scr2_dsp_int_en,    // scr2_3[6]: 0 -> INT_DSP_L3, 1 -> INT_DSP_L4
 	input         scr2_dsp_mem_dis,   // scr2_3[5]: 0 -> ext SRAM enabled, 1 -> disabled
+	input         dsp_ram96,          // 0 = 24 KB (8Kx24), 1 = 96 KB (32Kx24) external SRAM
 	input         bmap_hreq_en,       // bmap reg 3 bit 29 (BMAP_DSP_HREQ)
 	input         bmap_txdn_en,       // bmap reg 3 bit 28 (BMAP_DSP_TXD)
 
@@ -151,11 +152,20 @@ next_dsp_rom dsp_rom
 function automatic [EXT_AW-1:0] ext_map;
 	input [1:0]  space;
 	input [15:0] a16;
+	input        ram96;
 	begin
-		if (space == SPACE_P || !a16[15])
-			ext_map = a16[EXT_AW-1:0];
-		else
-			ext_map = {(space == SPACE_X), a16[EXT_AW-2:0]};
+		if (EXT_AW == 15 && !ram96) begin
+			if (space != SPACE_P && a16[15])
+				ext_map = {2'b00, (space == SPACE_X), a16[11:0]};
+			else
+				ext_map = {2'b00, a16[12:0]};
+		end
+		else begin
+			if (space != SPACE_P && a16[15])
+				ext_map = {(space == SPACE_X), a16[EXT_AW-2:0]};
+			else
+				ext_map = a16[EXT_AW-1:0];
+		end
 	end
 endfunction
 
@@ -229,11 +239,19 @@ reg [31:0] per_valid;
 reg        per_pcc1, per_pcddr1, per_pcd1;
 reg  [4:0] per_hcr;              // [4:3]=HF3:2, [2]=HCIE, [1]=HTIE, [0]=HRIE
 reg  [1:0] ipr_b, ipr_hi, ipr_ssi, ipr_sci;
-reg  [1:0] ssi_cra_wl;           // ssi_cra[14:13]
-reg  [4:0] ssi_crb_hi;           // ssi_crb[15:11]
+reg [15:0] ssi_cra;              // [15]=PSR [14:13]=WL [12:8]=DC [7:0]=PM
+reg  [4:0] ssi_crb_hi;           // [15:11]: RIE, TIE, RE, TE, MODE
+reg        ssi_crb_shfd;         // CRB[6]: SHFD
+reg        ssi_crb_sckd;         // CRB[5]: SCKD
 reg  [7:0] ssi_sr;               // [7]=RDF [6]=TDE [5]=ROE [4]=TUE [3]=RFS [2]=TFS
-reg [15:0] ssi_tx;
+reg [23:0] ssi_tx;
 reg [23:0] ssi_rx;
+reg        ssi_wait_tx, ssi_wait_rx, ssi_tx_active;
+reg        ssi_roe_seen, ssi_tue_seen;
+reg [11:0] ssi_int_div;
+reg  [4:0] ssi_int_bit, ssi_int_slot;
+reg signed [15:0] ssi_stg_l;
+reg               ssi_got_l;
 reg        sci_scr12, sci_tmie, pend_sci_tmr;
 reg [11:0] sci_cd;
 reg        sci_scp, sci_ext;
@@ -1011,10 +1029,10 @@ always @(*) begin : irq_arb
 					irq_valid = 1'b1; irq_vec = 16'h0022; irq_ipl = lvl;
 				end
 				else if (m_srx) begin
-					irq_valid = 1'b1; irq_vec = 16'h000C; irq_ipl = lvl;
+					irq_valid = 1'b1; irq_vec = ssi_sr[5] ? 16'h000E : 16'h000C; irq_ipl = lvl;
 				end
 				else if (m_stx) begin
-					irq_valid = 1'b1; irq_vec = 16'h0010; irq_ipl = lvl;
+					irq_valid = 1'b1; irq_vec = ssi_sr[4] ? 16'h0012 : 16'h0010; irq_ipl = lvl;
 				end
 				else if (m_scitx) begin
 					irq_valid = 1'b1; irq_vec = 16'h0018; irq_ipl = lvl;
@@ -1028,8 +1046,72 @@ always @(*) begin : irq_arb
 end
 
 //----------------------------------------------------------------------------
+// Illegal Opcode Classifier (Motorola DSP56001 / Hatari opcodes8h + ALU table)
+//----------------------------------------------------------------------------
+function automatic is_illegal_op;
+	input [23:0] inst;
+	reg is_par, alu_und, ok;
+	begin
+		is_par  = (inst[23:20] != 4'h0) || (inst[19:17] == 3'b100 && !inst[14]);
+		alu_und = (inst[7:0] == 8'h04) || (inst[7:0] == 8'h08) ||
+		          (inst[7:0] == 8'h0C) || (inst[7:0] == 8'h15) || (inst[7:0] == 8'h1D);
+		if (is_par) begin
+			is_illegal_op = alu_und;
+		end
+		else begin
+			ok = 1'b0;
+			case (inst[19:17])
+				3'b000: begin
+					if (inst[16:14] == 3'b000 && (inst[7:5] == 3'b000 || inst[7:5] == 3'b100)) begin
+						case (inst)
+							24'h000000, 24'h000004, 24'h000006, 24'h00000C,
+							24'h000084, 24'h000086, 24'h000087, 24'h00008C: ok = 1'b1;
+							default: ok = 1'b0;
+						endcase
+					end
+					else if (!inst[16] && (inst[7:5] == 3'b101 || inst[7:5] == 3'b111))
+						ok = 1'b1;
+					else if (inst[16:14] == 3'b110 && inst[7:6] == 2'b01)
+						ok = 1'b1;
+					else if (inst[16:14] == 3'b111 && inst[7:5] == 3'b000)
+						ok = 1'b1;
+				end
+				3'b001: ok = !inst[7];
+				3'b010: begin
+					if (!inst[16]) begin
+						if (inst[15:14] == 2'b01 && inst[7:5] == 3'b000) ok = 1'b1;
+						else if (inst[14] && inst[7:5] == 3'b101)        ok = 1'b1;
+					end
+					else begin
+						if (inst[7:5] == 3'b101)      ok = 1'b1;
+						else if (!inst[7] && inst[5]) ok = 1'b1;
+					end
+				end
+				3'b011: begin
+					if (!inst[16]) begin
+						if (inst[7:6] == 2'b10)                              ok = 1'b1;
+						else if (!inst[7] && !inst[15])                      ok = 1'b1;
+						else if (inst[7:6] == 2'b00 && inst[15:14] == 2'b11) ok = 1'b1;
+					end
+					else begin
+						if (!inst[14] && inst[7:6] == 2'b00)     ok = 1'b1;
+						else if (inst[14] && inst[7:6] == 2'b10) ok = 1'b1;
+					end
+				end
+				3'b100: ok = 1'b1; // inst[14] == 1 (MOVEP_0/1/23)
+				3'b101: ok = (inst[15:14] != 2'b11) || (inst[7:6] != 2'b11);
+				3'b110: ok = (inst[15:14] == 2'b00);
+				3'b111: ok = 1'b1;
+			endcase
+			is_illegal_op = !ok;
+		end
+	end
+endfunction
+
+//----------------------------------------------------------------------------
 // Combinational Instruction Pre-Decoder (active in C_DECODE on fetched ir_w)
 //----------------------------------------------------------------------------
+wire       dec_illegal = is_illegal_op(ir_w);
 reg        dec_use_ea1, dec_ea1_nowb;
 reg  [5:0] dec_ea1_mode;
 reg        dec_need_ext, dec_ea1_imm, dec_ea1_abs;
@@ -1191,6 +1273,17 @@ always @(*) begin : pre_decode
 			default: ;
 		endcase
 	end
+
+	if (dec_illegal) begin
+		dec_use_ea1  = 1'b0;
+		dec_ea1_rwr  = 1'b0;
+		dec_ea1_imm  = 1'b0;
+		dec_ea1_abs  = 1'b0;
+		dec_need_ext = 1'b0;
+		dec_rd_x     = 1'b0;
+		dec_rd_y     = 1'b0;
+		dec_rd_p     = 1'b0;
+	end
 end
 
 //----------------------------------------------------------------------------
@@ -1274,7 +1367,7 @@ always @(*) begin
 		ext_sp_sel = wr_p_is_ext ? SPACE_P : (wr_x_is_ext ? SPACE_X : SPACE_Y);
 	end
 end
-assign ext_ram_addr = ext_map(ext_sp_sel, ext_a_sel);
+assign ext_ram_addr = ext_map(ext_sp_sel, ext_a_sel, dsp_ram96);
 
 //----------------------------------------------------------------------------
 // DMA & SSI State Declarations
@@ -1289,13 +1382,61 @@ localparam [2:0]
 (* syn_encoding = "user" *) reg [2:0] dmst;
 reg  [2:0] dma_hreg;
 
-// 44.1 kHz x 2 (88.2 kHz slot clock for Left/Right stereo SSI frames)
+// 44.1 kHz external NCO & CRA internal SSI serial clock / frame sync
+function automatic [23:0] ssi_rev24;
+	input [23:0] v;
+	integer k;
+	begin
+		for (k = 0; k < 24; k = k + 1) ssi_rev24[23 - k] = v[k];
+	end
+endfunction
+
+function automatic [23:0] ssi_wl_mask;
+	input [23:0] v;
+	input  [1:0] w;
+	begin
+		case (w)
+			2'd0:    ssi_wl_mask = {v[23:16], 16'd0};
+			2'd1:    ssi_wl_mask = {v[23:12], 12'd0};
+			2'd2:    ssi_wl_mask = {v[23:8],   8'd0};
+			default: ssi_wl_mask = v;
+		endcase
+	end
+endfunction
+
+wire        ssi_cra_psr   = ssi_cra[15];
+wire  [1:0] ssi_cra_wl    = ssi_cra[14:13];
+wire  [4:0] ssi_cra_dc    = ssi_cra[12:8];
+wire  [7:0] ssi_cra_pm    = ssi_cra[7:0];
+wire        ssi_crb_mode  = ssi_crb_hi[0];
+wire        ssi_crb_te    = ssi_crb_hi[1];
+wire        ssi_crb_re    = ssi_crb_hi[2];
+wire        ssi_act       = ssi_crb_te | ssi_crb_re;
+
 localparam [25:0] SSI_SLOT_W = 26'd88200;
 localparam [25:0] SSI_CLK_W  = CLK_REAL_HZ;
 reg [25:0] ssi_acc;
 reg        ssi_lr;
-wire [25:0] ssi_acc_nx = ssi_acc + SSI_SLOT_W;
-wire        ssi_tick   = (ssi_acc_nx >= SSI_CLK_W);
+wire [25:0] ssi_acc_nx    = ssi_acc + SSI_SLOT_W;
+wire        ssi_tick      = (ssi_acc_nx >= SSI_CLK_W);
+wire        ssi_ext_stb   = ssi_tick && (ssi_crb_mode || !ssi_lr);
+wire        ssi_ext_frame = !ssi_lr;
+
+wire [11:0] ssi_div_top   = ssi_cra_psr ? {ssi_cra_pm, 4'b1111} : {3'b000, ssi_cra_pm, 1'b1};
+wire  [4:0] ssi_wl_top    = (ssi_cra_wl == 2'd0) ? 5'd7  :
+                            (ssi_cra_wl == 2'd1) ? 5'd11 :
+                            (ssi_cra_wl == 2'd2) ? 5'd15 : 5'd23;
+wire        ssi_sck_tick  = (ssi_int_div == 12'd0);
+wire        ssi_word_tick = ssi_sck_tick && (ssi_int_bit == 5'd0);
+wire        ssi_int_stb   = ssi_word_tick && (ssi_crb_mode || (ssi_int_slot == 5'd0));
+wire        ssi_int_frame = (ssi_int_slot == 5'd0);
+
+wire        ssi_slot_stb  = scr2_dsp_reset_n && ssi_act && (ssi_crb_sckd ? ssi_int_stb : ssi_ext_stb);
+wire        ssi_frame     = ssi_crb_sckd ? ssi_int_frame : ssi_ext_frame;
+
+wire [23:0] ssi_tx_wire   = ssi_wl_mask(ssi_crb_shfd ? ssi_rev24(ssi_tx) : ssi_tx, ssi_cra_wl);
+wire [23:0] ssi_rx_masked = ssi_wl_mask({audio_in, 8'd0}, ssi_cra_wl);
+wire [23:0] ssi_rx_wire   = ssi_crb_shfd ? ssi_rev24(ssi_rx_masked) : ssi_rx_masked;
 wire  [7:0] csr_or     = (be[1] ? wdata[15:8] : 8'h00) | (be[0] ? wdata[7:0] : 8'h00);
 
 assign m_addr = d_next[31:2];
@@ -1338,13 +1479,15 @@ end
 //----------------------------------------------------------------------------
 wire [15:0] eff_y_rda = ir[23] ? ea2_addr : ea1_addr;
 
+wire        ir_illegal = is_illegal_op(ir);
 wire        use_pp_idx = (ir[23:20] == 4'h0) &&
                          ((ir[19:17] == 3'b100 && ir[14] && !ir[15]) ||
-                          (ir[19:17] == 3'b101 && ir_pre[15:14] == 2'b10));
+                          (ir[19:17] == 3'b101 && ir[15:14] == 2'b10));
 wire  [5:0] pp_mux_idx = use_pp_idx ? ((ir[19:17] == 3'b101) ? ir[13:8] : ir[5:0])
                                     : ea1_addr[5:0];
-wire        x_periph_rd = (use_pp_idx && !(ir[17] ? ir[6] : ir[16])) ||
-                          (rd_x_en && (ea1_addr >= 16'hFFC0));
+wire        x_periph_rd = !ir_illegal &&
+                          ((use_pp_idx && !(ir[17] ? ir[6] : ir[16])) ||
+                           (rd_x_en && (ea1_addr >= 16'hFFC0)));
 wire [15:0] per_ram_eff = per_valid[pp_mux_idx[4:0]] ? per_ram_q :
                           (pp_mux_idx[4:0] == 5'h1E) ? 16'hFFFF : 16'h0000;
 (* keep = 1 *) wire [23:0] pp_rd_val = periph_x_read(pp_mux_idx, per_ram_eff);
@@ -1431,10 +1574,6 @@ end
 (* keep = 1 *) wire [23:0] mv_data = mv_data_r;
 assign exec_wdata = wr_use_mv ? mv_data : rp1_out;
 
-wire ir_par_alu_ill = ((ir >= 24'h100000) || (ir[23:17] == 7'b0000_100 && !ir[14])) &&
-                      (ir[7:0] == 8'h04 || ir[7:0] == 8'h08 || ir[7:0] == 8'h0C ||
-                       ir[7:0] == 8'h15 || ir[7:0] == 8'h1D);
-
 always @(*) begin
 	if (ir[23]) begin
 		case (ir[17:16])
@@ -1474,8 +1613,8 @@ always @(*) begin : mem_write_decode
 
 	is_pm4x = (ir[23:20] == 4'h4) && !ir[18];
 
-	if (ir_par_alu_ill) begin
-		// Undefined parallel ALU opcodes trap to $003E without writing memory or SR.L
+	if (ir_illegal) begin
+		// Undefined parallel or non-parallel opcodes trap to $003E without side effects
 	end
 	else if (ir[23]) begin
 		if (!ir[15]) begin
@@ -1681,8 +1820,14 @@ task automatic reset_dsp_core;
 		per_pcc1 <= 1'b0; per_pcddr1 <= 1'b0; per_pcd1 <= 1'b0;
 		per_hcr  <= 5'd0;
 		ipr_b    <= 2'd0; ipr_hi <= 2'd0; ipr_ssi <= 2'd0; ipr_sci <= 2'd0;
-		ssi_cra_wl <= 2'd0; ssi_crb_hi <= 5'd0; ssi_sr <= 8'h40;
-		ssi_tx   <= 16'd0; ssi_rx <= 24'd0;
+		ssi_cra  <= 16'd0; ssi_crb_hi <= 5'd0;
+		ssi_crb_shfd <= 1'b0; ssi_crb_sckd <= 1'b0;
+		ssi_sr   <= 8'h40;
+		ssi_tx   <= 24'd0; ssi_rx <= 24'd0;
+		ssi_wait_tx <= 1'b1; ssi_wait_rx <= 1'b1; ssi_tx_active <= 1'b0;
+		ssi_roe_seen <= 1'b0; ssi_tue_seen <= 1'b0;
+		ssi_int_div <= 12'd1; ssi_int_bit <= 5'd7; ssi_int_slot <= 5'd0;
+		ssi_stg_l <= 16'sd0; ssi_got_l <= 1'b0;
 		sci_scr12 <= 1'b0; sci_tmie <= 1'b0; pend_sci_tmr <= 1'b0;
 		sci_cd <= 12'd0; sci_scp <= 1'b0; sci_ext <= 1'b0; sci_cnt <= 21'd0;
 
@@ -1722,7 +1867,15 @@ always @(posedge clk) begin : main_seq
 	reg  [3:0] stk_wa;
 	reg [15:0] stk_ph, stk_pl, stk_h_wd, stk_l_wd;
 	reg [31:0] d_next_p1;
+	reg  [7:0] v_ssi_sr;
+	reg        v_wait_tx, v_wait_rx, v_tx_active, v_roe_seen, v_tue_seen;
 
+	v_ssi_sr        = ssi_sr;
+	v_wait_tx       = ssi_wait_tx;
+	v_wait_rx       = ssi_wait_rx;
+	v_tx_active     = ssi_tx_active;
+	v_roe_seen      = ssi_roe_seen;
+	v_tue_seen      = ssi_tue_seen;
 	h_tx_commit     = 1'b0;
 	h_rx_pop        = 1'b0;
 	d_hrx_pop       = 1'b0;
@@ -1831,36 +1984,74 @@ always @(posedge clk) begin : main_seq
 		dsp_rst_d <= scr2_dsp_reset_n;
 
 		//--------------------------------------------------------------------
-		// 1. 44.1 kHz Stereo SSI Serial Clock / Frame Sync
+		// 1. 44.1 kHz External / CRA Internal Stereo SSI Serial Clock & Frame Sync
 		//--------------------------------------------------------------------
-		ssi_acc <= ssi_tick ? (ssi_acc_nx - SSI_CLK_W) : ssi_acc_nx;
-		if (scr2_dsp_reset_n && ssi_tick) begin
-			ssi_lr <= ~ssi_lr;
-			ssi_sr[3] <= ssi_crb_hi[0] ? ~ssi_lr : 1'b1; // RFS
-			ssi_sr[2] <= ssi_crb_hi[0] ? ~ssi_lr : 1'b1; // TFS
-			if (ssi_crb_hi[2]) begin // RE
-				case (ssi_cra_wl)
-					2'd0: ssi_rx <= {audio_in[15:8], 16'd0};
-					2'd1: ssi_rx <= {audio_in[15:4], 12'd0};
-					2'd2: ssi_rx <= {audio_in, 8'd0};
-					2'd3: ssi_rx <= {{8{audio_in[15]}}, audio_in};
-				endcase
-				if (ssi_sr[7]) ssi_sr[5] <= 1'b1; // ROE
-				ssi_sr[7] <= 1'b1;                // RDF
-			end
-			if (ssi_crb_hi[1]) begin // TE
-				if (!ssi_lr) ssi_audio_l <= ssi_tx;
-				else         ssi_audio_r <= ssi_tx;
-				ssi_sr[6] <= 1'b1;                // TDE
-			end
-			else begin
-				ssi_audio_l <= 16'sd0;
-				ssi_audio_r <= 16'sd0;
-			end
+		if (!scr2_dsp_reset_n) begin
+			ssi_acc <= 26'd0;
+			ssi_lr  <= 1'b0;
 		end
-		else if (!scr2_dsp_reset_n) begin
+		else if (ssi_tick) begin
+			ssi_acc <= ssi_acc_nx - SSI_CLK_W;
+			ssi_lr  <= ~ssi_lr;
+		end
+		else begin
+			ssi_acc <= ssi_acc_nx;
+		end
+
+		if (!scr2_dsp_reset_n || !ssi_crb_te) begin
 			ssi_audio_l <= 16'sd0;
 			ssi_audio_r <= 16'sd0;
+			ssi_stg_l   <= 16'sd0;
+			ssi_got_l   <= 1'b0;
+		end
+
+		if (ssi_slot_stb) begin
+			// Transmit frame sync (SC2) & shift
+			if (ssi_crb_mode) begin
+				if (ssi_frame) begin v_ssi_sr[2] = 1'b1; v_wait_tx = 1'b0; end
+				else v_ssi_sr[2] = 1'b0;
+			end
+			else begin
+				v_ssi_sr[2] = 1'b1;
+				if (ssi_frame) v_wait_tx = 1'b0;
+			end
+			if (ssi_crb_te && !v_wait_tx) begin
+				if (v_tx_active && v_ssi_sr[6]) v_ssi_sr[4] = 1'b1; // TUE
+				if (!ssi_crb_mode || (ssi_crb_sckd && ssi_cra_dc == 5'd0)) begin
+					ssi_audio_l <= $signed(ssi_tx_wire[23:8]);
+					ssi_audio_r <= $signed(ssi_tx_wire[23:8]);
+				end
+				else if (ssi_frame) begin
+					ssi_stg_l <= $signed(ssi_tx_wire[23:8]);
+					ssi_got_l <= 1'b1;
+				end
+				else if (ssi_got_l) begin
+					ssi_audio_l <= ssi_stg_l;
+					ssi_audio_r <= $signed(ssi_tx_wire[23:8]);
+					ssi_got_l   <= 1'b0;
+				end
+				v_ssi_sr[6] = 1'b1; // TDE
+				v_tx_active = 1'b1;
+			end
+
+			// Receive frame sync (SC1) & shift
+			if (ssi_crb_mode) begin
+				if (ssi_frame) begin v_ssi_sr[3] = 1'b1; v_wait_rx = 1'b0; end
+				else v_ssi_sr[3] = 1'b0;
+			end
+			else begin
+				v_ssi_sr[3] = 1'b1;
+				if (ssi_frame) v_wait_rx = 1'b0;
+			end
+			if (ssi_crb_re && !v_wait_rx) begin
+				if (v_ssi_sr[7]) begin
+					v_ssi_sr[5] = 1'b1; // ROE (preserve unread ssi_rx)
+				end
+				else begin
+					ssi_rx      <= ssi_rx_wire;
+					v_ssi_sr[7] = 1'b1; // RDF
+				end
+			end
 		end
 
 		if (scr2_dsp_reset_n && running && !halted_stop && !sci_ext) begin
@@ -2125,7 +2316,7 @@ always @(posedge clk) begin : main_seq
 						if (!ir_w[23] && agu_p_we && agu_p_reg == {3'b010, dec_ea1_mode[2:0]})
 							agu_p_we <= 1'b0;
 					end
-					if (!ir_w[23] && agu_p_we) begin
+					if ((!ir_w[23] || dec_illegal) && agu_p_we) begin
 						if (agu_p_reg[5:3] == 3'b011)      begin n_mem_we = 1'b1; agu_p_we <= 1'b0; end
 						else if (agu_p_reg[5:3] == 3'b100) begin m_mem_we = 1'b1; agu_p_we <= 1'b0; end
 						else if (!dec_ea1_rwr && agu_p_reg[5:3] == 3'b010) begin r_mem_we = 1'b1; agu_p_we <= 1'b0; end
@@ -2140,7 +2331,7 @@ always @(posedge clk) begin : main_seq
 						3'd7:             mul_b <= reg_x1;
 					endcase
 
-					if (ir_w[23])
+					if (!dec_illegal && ir_w[23])
 						cstate <= C_AGU2;
 					else if (dec_need_ext)
 						cstate <= C_EXT;
@@ -2191,11 +2382,20 @@ always @(posedge clk) begin : main_seq
 				C_EXEC: begin
 					if (trace_arm) pend_trace <= 1'b1;
 
-					// Peripheral read side-effects (HRX $FFEB, SSI_RX $FFEF)
+					// Peripheral read side-effects (HRX $FFEB, SSISR $FFEE, SSI_RX $FFEF)
 					if (x_periph_rd && pp_mux_idx == 6'h2B)
 						d_hrx_pop = 1'b1;
-					if (x_periph_rd && pp_mux_idx == 6'h2F)
-						ssi_sr[7] <= 1'b0;
+					if (x_periph_rd && pp_mux_idx == 6'h2E) begin
+						if (ssi_sr[5]) v_roe_seen = 1'b1;
+						if (ssi_sr[4]) v_tue_seen = 1'b1;
+					end
+					if (x_periph_rd && pp_mux_idx == 6'h2F) begin
+						v_ssi_sr[7] = 1'b0;
+						if (v_roe_seen) begin
+							v_ssi_sr[5] = 1'b0;
+							v_roe_seen  = 1'b0;
+						end
+					end
 
 					// Peripheral write side-effects (X:$FFE0..$FFFF)
 					if (per_ram_we) per_valid[exec_waddr[4:0]] <= 1'b1;
@@ -2206,10 +2406,40 @@ always @(posedge clk) begin : main_seq
 							6'h25: per_pcd1   <= exec_wdata[1];
 							6'h28: per_hcr    <= exec_wdata[4:0];
 							6'h2B: d_htx_push  = 1'b1;
-							6'h2C: ssi_cra_wl <= exec_wdata[14:13];
-							6'h2D: ssi_crb_hi <= exec_wdata[15:11];
-							6'h2E: ssi_sr[6]  <= 1'b0; // dummy write TSR clears TDE
-							6'h2F: begin ssi_tx <= exec_wdata[23:8]; ssi_sr[6] <= 1'b0; end
+							6'h2C: ssi_cra    <= exec_wdata[15:0];
+							6'h2D: begin
+								if (!exec_wdata[12] || !ssi_crb_te) begin
+									v_wait_tx   = 1'b1;
+									v_tx_active = 1'b0;
+								end
+								if (!exec_wdata[13]) begin
+									v_wait_rx   = 1'b1;
+									v_ssi_sr[7] = 1'b0;
+									v_ssi_sr[5] = 1'b0;
+									v_roe_seen  = 1'b0;
+								end
+								else if (!ssi_crb_re) begin
+									v_wait_rx   = 1'b1;
+								end
+								ssi_crb_hi   <= exec_wdata[15:11];
+								ssi_crb_shfd <= exec_wdata[6];
+								ssi_crb_sckd <= exec_wdata[5];
+							end
+							6'h2E: begin // dummy write TSR clears TDE (+ TUE if SSISR read)
+								v_ssi_sr[6] = 1'b0;
+								if (v_tue_seen) begin
+									v_ssi_sr[4] = 1'b0;
+									v_tue_seen  = 1'b0;
+								end
+							end
+							6'h2F: begin
+								ssi_tx      <= exec_wdata;
+								v_ssi_sr[6] = 1'b0;
+								if (v_tue_seen) begin
+									v_ssi_sr[4] = 1'b0;
+									v_tue_seen  = 1'b0;
+								end
+							end
 							6'h30: begin
 								sci_scr12 <= exec_wdata[12];
 								sci_tmie  <= exec_wdata[13];
@@ -2263,13 +2493,13 @@ always @(posedge clk) begin : main_seq
 
 					alu_out = exec_alu(alu_spec, ir[7:0], acc_a_in, acc_b_in,
 					                   xy_reg_q, reg_x0, reg_y0, prod56, next_sr);
-					if (!ir_par_alu_ill && (is_par_alu || (alu_spec != 2'd0))) begin
+					if (!ir_illegal && (is_par_alu || (alu_spec != 2'd0))) begin
 						next_sr    = alu_out[15:0];
 						alu_acc_en = alu_out[73];
 					end
 					sr <= next_sr;
 
-					if (ir_par_alu_ill) begin
+					if (ir_illegal) begin
 						pend_illegal <= 1'b1;
 					end
 					else if (is_par_alu) begin
@@ -2392,9 +2622,20 @@ always @(posedge clk) begin : main_seq
 											host_cvr <= 8'h12;
 											host_ivr <= 8'h0F;
 											dma_hreg <= 3'd0;
-											ssi_cra_wl <= 2'd0;
+											ssi_cra  <= 16'd0;
 											ssi_crb_hi <= 5'd0;
-											ssi_sr   <= 8'h40;
+											ssi_crb_shfd <= 1'b0;
+											ssi_crb_sckd <= 1'b0;
+											v_ssi_sr     = 8'h40;
+											v_wait_tx    = 1'b1;
+											v_wait_rx    = 1'b1;
+											v_tx_active  = 1'b0;
+											v_roe_seen   = 1'b0;
+											v_tue_seen   = 1'b0;
+											ssi_audio_l <= 16'sd0;
+											ssi_audio_r <= 16'sd0;
+											ssi_stg_l   <= 16'sd0;
+											ssi_got_l   <= 1'b0;
 											sci_scr12 <= 1'b0; sci_tmie <= 1'b0; pend_sci_tmr <= 1'b0;
 											sci_cd <= 12'd0; sci_scp <= 1'b0; sci_ext <= 1'b0; sci_cnt <= 21'd0;
 										end
@@ -2583,7 +2824,7 @@ always @(posedge clk) begin : main_seq
 							end
 
 							3'b110: begin // JMP imm12 / JSR imm12
-								if (ir[15:12] == 4'h0) begin
+								if (ir[15:14] == 2'b00) begin
 									pc_jumped   = 1'b1;
 									is_call_vec =  ir[16];
 									is_jmp_vec  = !ir[16];
@@ -2709,7 +2950,7 @@ always @(posedge clk) begin : main_seq
 						int_holdoff <= 1'b1;
 					end
 					else if (!int_in_vec && !loop_rep && sr[SR_LF] &&
-					         !(ir[23:16] == 8'h06 && !ir[5]) && (ir != 24'h00008C) &&
+					         !(!ir_illegal && ir[23:16] == 8'h06 && !ir[5]) && (ir != 24'h00008C) &&
 					         (next_pc == (la + 16'd1))) begin
 						if (lc == 16'd1) begin
 							sr[SR_LF]  <= ssl[SR_LF];
@@ -2802,6 +3043,32 @@ always @(posedge clk) begin : main_seq
 					la <= stk_rh;
 					lc <= stk_rl;
 				end
+			end
+
+			ssi_sr        <= v_ssi_sr;
+			ssi_wait_tx   <= v_wait_tx;
+			ssi_wait_rx   <= v_wait_rx;
+			ssi_tx_active <= v_tx_active;
+			ssi_roe_seen  <= v_roe_seen;
+			ssi_tue_seen  <= v_tue_seen;
+
+			if (soft_rst_periph || !ssi_act || !ssi_crb_sckd) begin
+				ssi_int_div  <= ssi_div_top;
+				ssi_int_bit  <= ssi_wl_top;
+				ssi_int_slot <= 5'd0;
+			end
+			else if (ssi_sck_tick) begin
+				ssi_int_div <= ssi_div_top;
+				if (ssi_int_bit == 5'd0) begin
+					ssi_int_bit  <= ssi_wl_top;
+					ssi_int_slot <= (ssi_int_slot >= ssi_cra_dc) ? 5'd0 : (ssi_int_slot + 5'd1);
+				end
+				else begin
+					ssi_int_bit <= ssi_int_bit - 5'd1;
+				end
+			end
+			else begin
+				ssi_int_div <= ssi_int_div - 12'd1;
 			end
 
 			// Factored AGU MLAB staging muxes (clean 2:1 / 3:1 D-inputs + CE)
