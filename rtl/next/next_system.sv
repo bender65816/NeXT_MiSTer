@@ -969,7 +969,7 @@ next_vram vram
 	.b_q(scan_q)
 );
 
-reg [6:0] bright_reg = 7'h7D;
+reg [6:0] bright_reg = 7'h50;
 reg [1:0] bright_pend = 2'd0;
 reg       bright_hi_nz = 1'b0;
 
@@ -1174,7 +1174,7 @@ end
 wire [7:0] bright_wbyte = (lanes[1] ? cpu_dout[15:8] : 8'h00) | (lanes[0] ? cpu_dout[7:0] : 8'h00);
 always @(posedge clk) begin
 	if (dev_reset) begin
-		bright_reg   <= 7'h7D;
+		bright_reg   <= 7'h50;
 		bright_pend  <= 2'd0;
 		bright_hi_nz <= 1'b0;
 	end else if (io_bright && is_write) begin
