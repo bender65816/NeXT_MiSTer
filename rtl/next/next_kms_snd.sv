@@ -256,7 +256,7 @@ wire dma_reset = csr_write && csr_or[4];
 // DMA reset cancels in-flight reads, but the sound station must still
 // drain frames it already accepted. KMS reset or a fresh start clears the
 // station queue; ordinary stop allows the final buffered samples to play.
-wire output_flush = kms_reset_command || (output_command && st_cmd[3] && !sndout_active);
+wire output_flush = kms_reset_command || (output_command && cmd_reg[3] && !sndout_active);
 wire output_cancel = dma_reset || output_flush;
 
 // stereo audio FIFO: single synchronous M10K (no duplicate read port or 98-FF
