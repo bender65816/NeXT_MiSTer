@@ -89,6 +89,8 @@ module next_system #(
 	input         verbose_boot,
 	input   [1:0] ram_cfg,        // 0 = 64MB, 1 = 32MB, 2 = 16MB, 3 = ROM auto-probe
 	input         dsp_ram96,      // 0 = 24KB (8Kx24), 1 = 96KB (32Kx24) external DSP SRAM
+	input         printer_en,     // 1 = virtual NeXT Laser Printer online, 0 = disconnected
+	input         paper_a4,       // 0 = US Letter ($08), 1 = A4 ($02)
 	input  [32:0] ts_host,       // host clock from hps_io TIMESTAMP (see next_scr)
 
 	// persistent 32-byte NVRAM host load/save interface (SD slot 6)
@@ -1487,6 +1489,8 @@ next_printer #(.CLK_HZ(CLK_HZ)) printer
 	.be(lanes),
 	.wdata(cpu_dout),
 	.rdata(pr_rdata),
+	.printer_en(printer_en),
+	.paper_a4(paper_a4),
 	.m_req(pr_m_req),
 	.m_we(pr_m_we),
 	.m_addr(pr_m_addr),

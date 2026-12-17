@@ -29,7 +29,6 @@ module emu
 
 ///////// Default values for ports not used in this core /////////
 
-assign USER_OUT = '1;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 
@@ -41,10 +40,8 @@ assign HDMI_FREEZE = 0;
 assign HDMI_BLACKOUT = 0;
 assign HDMI_BOB_DEINT = 0;
 
-wire signed [15:0] audio_l, audio_r;   // from the KMS sound-out engine
+wire signed [15:0] audio_l, audio_r;   // from the KMS/DSP/CD sound-out mixer
 assign AUDIO_S = 1;                    // signed samples
-assign AUDIO_L = audio_l;
-assign AUDIO_R = audio_r;
 assign AUDIO_MIX = 0;
 
 assign LED_POWER = 0;
@@ -78,10 +75,21 @@ localparam CONF_STR = {
 	"O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"O[4:3],Memory,64MB,32MB,16MB;",
 	"O[15],DSP memory,24KB,96KB;",
+	"O[19:18],Laser Printer,Letter,A4,Off;",
 	"O[54:52],Network,Off,eth0,eth1,macvlan,tap0;",
 	"O[58],Ethernet cable,Connected,Disconnected;",
 	"O[65:64],Audio input,Silence,ADC 0dB,ADC +6dB,ADC +12dB;",
 	"O[62],Serial UART,Port A,Port B;",
+	"h1-;",
+	"h1-,MT32-pi:;",
+	"h1O[24],Use MT32-pi,Yes,No;",
+	"h1O[25],MT32-pi on port,B,A;",
+	"h1O[42:41],Show Info,No,Yes;",
+	"h1O[26],Synth,Munt,FluidSynth;",
+	"h1O[28:27],Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
+	"h1O[31:29],SoundFont,0,1,2,3,4,5,6,7;",
+	"h1R[40],Reset Hanging Notes;",
+	"h1-;",
 	"O[57:55],Boot device,Auto,Disk,Floppy,Network,ROM Default,Optical,CD-ROM probe;",
 	"O[60],Boot display,Graphical,Verbose;",
 	"O[61],Command key,Win (PC),Alt (NeXT);",
@@ -89,6 +97,19 @@ localparam CONF_STR = {
 	"R[63],Save NVRAM;",
 	"T[0],Reset;",
 	"R[0],Reset and close OSD;",
+	"I,",
+	"MT32-pi: SoundFont #0,",
+	"MT32-pi: SoundFont #1,",
+	"MT32-pi: SoundFont #2,",
+	"MT32-pi: SoundFont #3,",
+	"MT32-pi: SoundFont #4,",
+	"MT32-pi: SoundFont #5,",
+	"MT32-pi: SoundFont #6,",
+	"MT32-pi: SoundFont #7,",
+	"MT32-pi: MT-32 v1,",
+	"MT32-pi: MT-32 v2,",
+	"MT32-pi: CM-32L,",
+	"MT32-pi: Unknown mode;",
 	"v,0;",
 	"V,v",`BUILD_DATE
 };
@@ -157,6 +178,12 @@ reg         nv_sd_rd = 0, nv_sd_wr = 0;
 wire  [7:0] nv_rdata;
 wire  [7:0] nv_sd_din = (sd_buff_addr[13:5] == 9'd0) ? nv_rdata : 8'h00;
 
+wire        mt32_available, mt32_newmode;
+reg   [1:0] mt32_avail_s   = 2'b00;
+reg   [2:0] mt32_newmode_s = 3'b000;
+reg         mt32_info_req  = 1'b0;
+reg   [7:0] mt32_info_disp = 8'd0;
+
 hps_io #(.CONF_STR(CONF_STR), .VDNUM(7)) hps_io
 (
 	.clk_sys(clk_sys),
@@ -168,7 +195,9 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(7)) hps_io
 
 	.buttons(buttons),
 	.status(status),
-	.status_menumask(0),
+	.status_menumask({13'd0, mt32_newmode_s[1], mt32_avail_s[1], 1'b0}),
+	.info_req(mt32_info_req),
+	.info(mt32_info_disp),
 	.TIMESTAMP(TIMESTAMP),
 
 	.ioctl_download(ioctl_download),
@@ -408,21 +437,140 @@ wire dbg_exception_valid;
 wire [511:0] dbg_exception;
 
 // Route MiSTer UART (Console / PPP / midilink MIDI) to Z8530 Port A (ttya /
-// MIDI unit 0) or Port B (ttyb / MIDI unit 1).  Idle serial RX line is mark,
-// and unselected channel CTS/DCD are held asserted (active-low 0).
+// MIDI unit 0) or Port B (ttyb / MIDI unit 1), and route an attached USER-port
+// MT32-pi to Port B or Port A (status[25]).  Idle serial RX line is mark, and
+// unselected channel CTS/DCD are held asserted (active-low 0).
 wire scc_txd_a, scc_rxd_a, scc_txd_b, scc_rxd_b;
 wire scc_cts_a_n, scc_dcd_a_n, scc_rts_a_n, scc_dtr_a_n;
 wire scc_cts_b_n, scc_dcd_b_n, scc_rts_b_n, scc_dtr_b_n;
-wire uart_on_b     = status[62];
-assign UART_TXD    = uart_on_b ? scc_txd_b   : scc_txd_a;
-assign UART_RTS    = uart_on_b ? scc_rts_b_n : scc_rts_a_n;
-assign UART_DTR    = uart_on_b ? scc_dtr_b_n : scc_dtr_a_n;
-assign scc_rxd_a   = uart_on_b ? 1'b1        : UART_RXD;
-assign scc_rxd_b   = uart_on_b ? UART_RXD    : 1'b1;
-assign scc_cts_a_n = uart_on_b ? 1'b0        : UART_CTS;
-assign scc_dcd_a_n = uart_on_b ? 1'b0        : UART_DSR;
-assign scc_cts_b_n = uart_on_b ? UART_CTS    : 1'b0;
-assign scc_dcd_b_n = uart_on_b ? UART_DSR    : 1'b0;
+wire        uart_on_b      = status[62];
+wire        mt32_on_a      = status[25];
+wire        mt32_reset_req = status[40] | reset;
+reg   [1:0] mt32_rst_aud_s = 2'b11;
+always @(posedge CLK_AUDIO) mt32_rst_aud_s <= {mt32_rst_aud_s[0], mt32_reset_req};
+wire        mt32_reset     = mt32_rst_aud_s[1];
+wire        mt32_disable   = status[24];
+wire        mt32_use       = mt32_avail_s[1] & ~mt32_disable;
+wire        mt32_mute      = mt32_avail_s[1] &  mt32_disable;
+wire        mt32_midi_rx;
+wire [15:0] mt32_i2s_l, mt32_i2s_r;
+wire  [7:0] mt32_mode, mt32_rom, mt32_sf;
+
+assign UART_TXD    =  uart_on_b ? scc_txd_b   : scc_txd_a;
+assign UART_RTS    =  uart_on_b ? scc_rts_b_n : scc_rts_a_n;
+assign UART_DTR    =  uart_on_b ? scc_dtr_b_n : scc_dtr_a_n;
+assign scc_rxd_a   = !uart_on_b ? UART_RXD    : (mt32_use &&  mt32_on_a) ? mt32_midi_rx : 1'b1;
+assign scc_rxd_b   =  uart_on_b ? UART_RXD    : (mt32_use && !mt32_on_a) ? mt32_midi_rx : 1'b1;
+assign scc_cts_a_n = !uart_on_b ? UART_CTS    : 1'b0;
+assign scc_dcd_a_n = !uart_on_b ? UART_DSR    : 1'b0;
+assign scc_cts_b_n =  uart_on_b ? UART_CTS    : 1'b0;
+assign scc_dcd_b_n =  uart_on_b ? UART_DSR    : 1'b0;
+
+mt32pi mt32pi
+(
+	.CLK_AUDIO(CLK_AUDIO),
+	.CLK_VIDEO(clk_vid),
+	.CE_PIXEL(1'b1),
+	.VGA_VS(vsync),
+	.VGA_DE(VGA_DE),
+
+	.USER_IN(USER_IN),
+	.USER_OUT(USER_OUT),
+
+	.reset(mt32_reset),
+	.midi_tx((mt32_on_a ? scc_txd_a : scc_txd_b) | mt32_mute),
+	.midi_rx(mt32_midi_rx),
+
+	.mt32_i2s_r(mt32_i2s_r),
+	.mt32_i2s_l(mt32_i2s_l),
+	.mt32_available(mt32_available),
+
+	.mt32_mode_req(status[26]),
+	.mt32_rom_req(status[28:27]),
+	.mt32_sf_req({5'd0, status[31:29]}),
+
+	.mt32_mode(mt32_mode),
+	.mt32_rom(mt32_rom),
+	.mt32_sf(mt32_sf),
+	.mt32_newmode(mt32_newmode),
+
+	.mt32_lcd_en(),
+	.mt32_lcd_pix(),
+	.mt32_lcd_update()
+);
+
+always @(posedge clk_sys) begin
+	mt32_avail_s   <= {mt32_avail_s[0], mt32_available};
+	mt32_newmode_s <= {mt32_newmode_s[1:0], mt32_newmode};
+	mt32_info_req  <= (mt32_newmode_s[2] ^ mt32_newmode_s[1]) && (status[42:41] == 2'd1);
+
+	mt32_info_disp <= (mt32_mode == 8'hA2) ? (8'd1 + mt32_sf[2:0]) :
+	                  (mt32_mode == 8'hA1 && mt32_rom == 8'd0) ? 8'd9  :
+	                  (mt32_mode == 8'hA1 && mt32_rom == 8'd1) ? 8'd10 :
+	                  (mt32_mode == 8'hA1 && mt32_rom == 8'd2) ? 8'd11 : 8'd12;
+end
+
+// Resample 44.1 kHz clk_sys NeXT stereo audio into CLK_AUDIO (24.576 MHz /
+// 48 kHz I2S) via linear interpolation and mix with MT32-pi I2S with saturation.
+localparam [31:0] CLK_SYS_HZ    = 32'd28000000;
+localparam [31:0] AUD_RESAMP_SR = 32'd44100;
+reg [31:0]  aud_sr_acc;
+wire [32:0] aud_sr_sum  = {1'b0, aud_sr_acc} + {1'b0, AUD_RESAMP_SR};
+wire        aud_sr_tick = (aud_sr_sum >= {1'b0, CLK_SYS_HZ});
+reg [31:0]  aud_hold;
+reg         aud_tgl;
+always @(posedge clk_sys) begin
+	if (reset) begin
+		aud_sr_acc <= 32'd0;
+		aud_hold   <= 32'd0;
+		aud_tgl    <= 1'b0;
+	end else begin
+		aud_sr_acc <= aud_sr_tick ? (aud_sr_sum[31:0] - CLK_SYS_HZ) : aud_sr_sum[31:0];
+		if (aud_sr_tick) begin
+			aud_hold <= {audio_l, audio_r};
+			aud_tgl  <= ~aud_tgl;
+		end
+	end
+end
+
+reg        aud_tgl_meta;
+reg  [1:0] aud_tgl_s;
+reg signed [15:0] aud_prev_l, aud_curr_l, aud_prev_r, aud_curr_r;
+reg signed [15:0] kms_aud_l, kms_aud_r;
+reg [23:0] aud_ph;
+reg [15:0] mix_l, mix_r;
+always @(posedge CLK_AUDIO) begin : aud_mix_blk
+	reg signed [16:0] diff_l, diff_r;
+	reg signed [32:0] prod_l, prod_r;
+	reg        [16:0] sum_l, sum_r;
+
+	aud_tgl_meta <= aud_tgl;
+	aud_tgl_s    <= {aud_tgl_s[0], aud_tgl_meta};
+	if (aud_tgl_s[1] ^ aud_tgl_s[0]) begin
+		aud_prev_l <= aud_curr_l;
+		aud_prev_r <= aud_curr_r;
+		{aud_curr_l, aud_curr_r} <= aud_hold;
+		aud_ph <= 24'd0;
+	end else if (aud_ph <= (24'hFFFFFF - 24'd30105)) begin
+		aud_ph <= aud_ph + 24'd30105;
+	end else begin
+		aud_ph <= 24'hFFFFFF;
+	end
+
+	diff_l = $signed({aud_curr_l[15], aud_curr_l}) - $signed({aud_prev_l[15], aud_prev_l});
+	diff_r = $signed({aud_curr_r[15], aud_curr_r}) - $signed({aud_prev_r[15], aud_prev_r});
+	prod_l = diff_l * $signed({1'b0, aud_ph[23:9]});
+	prod_r = diff_r * $signed({1'b0, aud_ph[23:9]});
+	kms_aud_l <= aud_prev_l + 16'(prod_l >>> 15);
+	kms_aud_r <= aud_prev_r + 16'(prod_r >>> 15);
+
+	sum_l = {kms_aud_l[15], kms_aud_l} + (mt32_use ? {mt32_i2s_l[15], mt32_i2s_l} : 17'd0);
+	sum_r = {kms_aud_r[15], kms_aud_r} + (mt32_use ? {mt32_i2s_r[15], mt32_i2s_r} : 17'd0);
+	mix_l <= (^sum_l[16:15]) ? {sum_l[16], {15{sum_l[15]}}} : sum_l[15:0];
+	mix_r <= (^sum_r[16:15]) ? {sum_r[16], {15{sum_r[15]}}} : sum_r[15:0];
+end
+assign AUDIO_L = mix_l;
+assign AUDIO_R = mix_r;
 
 // CLK_HZ sets the machine's microsecond tick: with the 28 MHz system
 // CLK_HZ = 28 MHz matches the real clk_sys 1:1 (US_DIV = 28 -> exact
@@ -455,6 +603,8 @@ next_system #(
 	.verbose_boot(status[60]),
 	.ram_cfg(ram_cfg_r),
 	.dsp_ram96(status[15]),
+	.printer_en(status[19:18] != 2'd2),
+	.paper_a4(status[19:18] == 2'd1),
 	.ts_host(TIMESTAMP),
 	.nv_active(nv_busy),
 	.nv_addr(sd_buff_addr[4:0]),
