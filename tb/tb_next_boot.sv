@@ -119,6 +119,8 @@ next_system #(
 	.verbose_boot(1'b0),
 	.ram_cfg(2'd3),
 	.dsp_ram96(1'b1),
+	.printer_en(1'b1),
+	.paper_a4(1'b0),
 	.ts_host(ts_host),
 	.nv_active(1'b0), .nv_addr(5'd0), .nv_wdata(8'd0), .nv_we(1'b0),
 	.nv_rdata(), .nv_loaded(1'b0), .nv_dirty(),

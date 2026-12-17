@@ -22,6 +22,7 @@ next_system #(.CLK_HZ(TB_CLK_HZ),.CLK_REAL_HZ(TB_CLK_HZ),
  .CPU_PACE_NUM(1),.CPU_PACE_DEN(1),.ROM_INIT_EN(0),.CPU2X(1)) dut(
  .clk(clk),.clk_cpu(clk_cpu),.clk_vid(clk),.reset(reset),.ps2_key(11'd0),.ps2_mouse(25'd0),
  .swap_cmd_alt(1'b0),.boot_sel(3'd0),.verbose_boot(1'b0),.ram_cfg(2'd0),.dsp_ram96(1'b1),
+ .printer_en(1'b1),.paper_a4(1'b0),
  .ts_host(33'd0),.nv_active(1'b0),.nv_addr(5'd0),.nv_wdata(8'd0),.nv_we(1'b0),
  .nv_loaded(1'b0),.enet_connected(1'b0),
  .oimg_mounted(2'd0),.oimg_readonly(1'b0),.oimg_size(64'd0),.osd_ack(1'b0),
