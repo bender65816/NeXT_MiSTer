@@ -453,10 +453,12 @@ initial begin
 		wr32(15'h4158, RX_BASE + 32'h800);
 		wr32(15'h415C, RX_BASE + 32'h800 + 32'd128);
 		wr32(15'h0150, 32'h000A0000);
-		@(posedge clk); @(posedge clk);
+		repeat (3) @(posedge clk);
 		rd32(15'h0150, l);
-		check(l[24] == 1'b1 && l[27] == 1'b1 && int_en_rx_dma,
+		check(l[24] == 1'b1 && l[25] == 1'b0 && l[27] == 1'b1 && int_en_rx_dma,
 		      "late SETSUPDATE|CLRCOMPLETE promotes buf3 with ENABLE=1 and keeps COMPLETE/IRQ for buf2");
+		rd32(15'h4150, l);
+		check(l == RX_BASE + 32'h800, "late SETSUPDATE|CLRCOMPLETE loads rx_next from rx_start");
 		tpe_select = 1'b0;
 		cable_connected = 1'b0;
 
