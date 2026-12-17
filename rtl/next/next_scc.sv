@@ -152,7 +152,6 @@ always @(posedge clk) begin
 	else if (en_4000) div_4m <= div_4m + 2'd1;
 end
 wire en_2000   = en_4000 && div_4m[0];
-wire en_1000   = en_4000 && (div_4m == 2'd3);
 wire clk_2m_sq = div_4m[0];
 wire clk_1m_sq = div_4m[1];
 
@@ -210,10 +209,10 @@ end
 wire pclk_en  = (clksel[5:4] == 2'd3) ? en_10m  :
                 (clksel[5:4] != 2'd0) ? en_4000 : en_3684;
 wire rtxca_en = (clksel[1:0] == 2'd0) ? en_3684 :
-                (clksel[1:0] == 2'd1) ? en_1000 :
+                (clksel[1:0] == 2'd1) ? en_10m  :
                 (clksel[1:0] == 2'd2) ? en_4000 : en_2000;
 wire rtxcb_en = (clksel[3:2] == 2'd0) ? en_3684 :
-                (clksel[3:2] == 2'd1) ? en_1000 :
+                (clksel[3:2] == 2'd1) ? en_10m  :
                 (clksel[3:2] == 2'd2) ? en_4000 : en_2000;
 wire trxc_a   = (clksel[1:0] == 2'd1) ? clk_1m_sq :
                 (clksel[1:0] == 2'd3) ? clk_2m_sq : 1'b0;
@@ -307,7 +306,7 @@ wire [31:0] ptr_q = (dma_reg == 2'd0) ? d_next  :
                     (dma_reg == 2'd1) ? d_limit :
                     (dma_reg == 2'd2) ? d_start : d_stop;
 
-assign rdata = sel     ? (addr2 ? (addr1 ? 16'h0000 : {clksel, 8'h00}) : {scc_dout, scc_dout}) :
+assign rdata = sel     ? (addr2 ? {clksel, clksel} : {scc_dout, scc_dout}) :
                sel_csr ? (addr1 ? 16'h0000 : {d_csr, 8'h00}) :
                sel_ptr ? (addr1 ? ptr_q[15:0] : ptr_q[31:16]) :
                sel_ini ? (addr1 ? d_next[15:0] : d_next[31:16]) : 16'h0000;

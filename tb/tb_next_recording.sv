@@ -21,10 +21,11 @@ localparam TB_CLK_HZ = 1000000;
 next_system #(.CLK_HZ(TB_CLK_HZ),.CLK_REAL_HZ(TB_CLK_HZ),
  .CPU_PACE_NUM(1),.CPU_PACE_DEN(1),.ROM_INIT_EN(0),.CPU2X(1)) dut(
  .clk(clk),.clk_cpu(clk_cpu),.clk_vid(clk),.reset(reset),.ps2_key(11'd0),.ps2_mouse(25'd0),
- .swap_cmd_alt(1'b0),.boot_sel(3'd0),.verbose_boot(1'b0),.ram_cfg(2'd0),.dsp_ram96(1'b1),
+ .swap_cmd_alt(1'b0),.osd_power(1'b0),.osd_nmi(1'b0),
+ .boot_sel(3'd0),.verbose_boot(1'b0),.pot_on(1'b1),.ram_cfg(2'd0),.rom_mac(48'd0),.dsp_ram96(1'b1),
  .printer_en(1'b1),.paper_a4(1'b0),
- .ts_host(33'd0),.nv_active(1'b0),.nv_addr(5'd0),.nv_wdata(8'd0),.nv_we(1'b0),
- .nv_loaded(1'b0),.enet_connected(1'b0),
+ .ts_host(33'd0),.nv_present(1'b0),.nv_active(1'b0),.nv_addr(5'd0),.nv_wdata(8'd0),.nv_we(1'b0),
+ .nv_loaded(1'b0),.nv_owned(),.enet_connected(1'b0),
  .oimg_mounted(2'd0),.oimg_readonly(1'b0),.oimg_size(64'd0),.osd_ack(1'b0),
  .fimg_mounted(2'd0),.fimg_readonly(1'b0),.fimg_size(64'd0),.fsd_ack(1'b0),
  .fsd_buff_addr(9'd0),.fsd_buff_dout(8'd0),.fsd_buff_wr(1'b0),
@@ -180,6 +181,7 @@ initial begin
   store32(32'h02004240,32'h04001800);
   store32(32'h02004044,32'h04001820);
   store32(32'h02000040,32'h00010000);
+  store8(32'h0200e002,8'h02); // KMS_ENABLE = 1
   store8(32'h0200e000,8'h80); // KMS sound out enable (normal 44.1kHz stereo)
   codec(8'h0f);               // KMSCMD_SND_OUT | SIO_ENABLE
   // Poll INT_SND_OUT_DMA (bit 23 of 0x02007000)
