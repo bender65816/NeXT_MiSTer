@@ -83,7 +83,7 @@ if {![info exists ::env(NEXT_FIT_QUADRA)] || $::env(NEXT_FIT_QUADRA) ne "0"} {
 	if {[info exists ::env(NEXT_SEED)]} {
 		set_global_assignment -name SEED $::env(NEXT_SEED)
 	} else {
-		set_global_assignment -name SEED 8
+		set_global_assignment -name SEED 9
 	}
 }
 }
