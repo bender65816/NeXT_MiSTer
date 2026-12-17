@@ -133,7 +133,7 @@ localparam SC_NO_ERROR      = 8'h00, SC_INVALID_CMD = 8'h20,
 // a push lands at fifo_wr.  It used to be a shift register (every pop
 // moved all 16 bytes down), which cost a mux per stored bit; the pointers
 // cost one 16:1 byte mux for the head.  Empty reads as zero, as before.
-reg  [7:0] fifo [0:15];
+(* ramstyle = "MLAB, no_rw_check" *) reg  [7:0] fifo [0:15];
 reg  [3:0] fifo_rd = 0, fifo_wr = 0;
 reg  [4:0] fifoflags;
 wire [7:0] fifo_head = (fifoflags != 0) ? fifo[fifo_rd] : 8'h00;
