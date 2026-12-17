@@ -47,12 +47,12 @@ if {[info exists ::env(NEXT_EXCEPTION_DIAG)]
 	set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA
 	set_global_assignment -name SEED 2
 }
-# The Quadra 800 AP68040 tree places but does not route under this project's
-# HIGH PERFORMANCE / SPEED settings (docs/CPU_NEXT_PORT.md).  This is the
-# recipe MacQuadra800_MiSTer closes the same CPU with:
-#
-#   NEXT_FIT_QUADRA=1 quartus_sh --flow compile NeXT
-if {[info exists ::env(NEXT_FIT_QUADRA)] && $::env(NEXT_FIT_QUADRA) eq "1"} {
+# The AP68040 + DSP56001 core requires BALANCED synthesis/fitting with scoped
+# peripheral resource sharing and ascal-only retiming to fit inside Cyclone V's
+# 4,191 LABs and close 148.5 MHz HDMI timing out of the box (pass
+# NEXT_FIT_QUADRA=0 only to test raw HIGH PERFORMANCE / SPEED settings).
+if {![info exists ::env(NEXT_EXCEPTION_DIAG)] || $::env(NEXT_EXCEPTION_DIAG) ne "1"} {
+if {![info exists ::env(NEXT_FIT_QUADRA)] || $::env(NEXT_FIT_QUADRA) ne "0"} {
 	set_global_assignment -name OPTIMIZATION_MODE BALANCED
 	set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED
 	set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
@@ -76,12 +76,12 @@ if {[info exists ::env(NEXT_FIT_QUADRA)] && $::env(NEXT_FIT_QUADRA) eq "1"} {
 	set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_YC=1"
 	set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_SHADOWMASK=1"
 	set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_VGA_OSD=1"
-	# NEXT_SEED=<n> walks the fitter seed: at 94% ALMs a netlist change can
-	# fail to route on one seed and close on the next (MacQuadra800 keeps a
-	# log of the same in its qsf).
 	if {[info exists ::env(NEXT_SEED)]} {
 		set_global_assignment -name SEED $::env(NEXT_SEED)
+	} else {
+		set_global_assignment -name SEED 4
 	}
+}
 }
 set_global_assignment -name QIP_FILE rtl/pll.qip
 set_global_assignment -name SDC_FILE NeXT.sdc
