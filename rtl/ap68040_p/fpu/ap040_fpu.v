@@ -3351,7 +3351,7 @@ module ap040_sh_ram
 	output reg [79:0] rdata
 );
 
-(* ramstyle = "M10K, no_rw_check" *) reg [79:0] mem [0:1];
+(* ramstyle = "MLAB, no_rw_check" *) reg [79:0] mem [0:1];
 
 always @(posedge clk) begin
 	if (ce) begin

@@ -59,7 +59,7 @@ if {![info exists ::env(NEXT_EXCEPTION_DIAG)] || $::env(NEXT_EXCEPTION_DIAG) ne 
 if {![info exists ::env(NEXT_FIT_QUADRA)] || $::env(NEXT_FIT_QUADRA) ne "0"} {
 	set_global_assignment -name OPTIMIZATION_MODE BALANCED
 	set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED
-	set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
+	set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC ON
 	set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION OFF
 	set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
 	set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu"
@@ -88,7 +88,7 @@ if {![info exists ::env(NEXT_FIT_QUADRA)] || $::env(NEXT_FIT_QUADRA) ne "0"} {
 	if {[info exists ::env(NEXT_SEED)]} {
 		set_global_assignment -name SEED $::env(NEXT_SEED)
 	} else {
-		set_global_assignment -name SEED 2
+		set_global_assignment -name SEED 5
 	}
 }
 }

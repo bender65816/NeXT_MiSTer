@@ -16,8 +16,10 @@ set nxt_cpu_clk ""
 set nxt_sys_clk ""
 foreach_in_collection c [get_clocks {emu|pll|*divclk}] {
 	set pc [get_clock_info -period $c]
+	if {$pc eq ""} { continue }
 	foreach_in_collection s [get_clocks {emu|pll|*divclk}] {
 		set ps [get_clock_info -period $s]
+		if {$ps eq ""} { continue }
 		if {abs($ps - 2.0 * $pc) < 0.05} {
 			set nxt_cpu_clk [get_clock_info -name $c]
 			set nxt_sys_clk [get_clock_info -name $s]
