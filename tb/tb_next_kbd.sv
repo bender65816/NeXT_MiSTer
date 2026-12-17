@@ -444,6 +444,42 @@ initial begin
 	check(d == 32'h7000_0000 && dut.km_address == 4'd0 && dut.km_dev_msk == 32'd0,
 	      "0xC5 KM_CMD_RESET (0x0F) resets km_address and km_dev_msk");
 
+	// Split cmd_reg vs st_cmd: an asynchronous mouse event arriving between
+	// writing 0xE003 (cmd=0xC2 set_volume) and 0xE004..0xE007 must NOT clobber
+	// cmd_reg into 0xC6 (km_dev_msk)!
+	kms_cmd(8'hC6, 32'h01FFFFF2);
+	kms_wr8(4'h3, 8'hC2);            // CPU writes cmd_reg = 0xC2 (volume)
+	mouse(9'd2, 9'd0, 1'b0, 1'b0);   // async mouse event sets st_cmd <= 0xC6!
+	kms_rd8(4'h3, v);
+	check(v == 8'hC6, "async mouse event updates status st_cmd readback to 0xC6");
+	kms_wr8(4'h4, 8'hCF); kms_wr8(4'h5, 8'h00); kms_wr8(4'h6, 8'h00); kms_wr8(4'h7, 8'h00);
+	@(posedge clk);
+	check(dut.km_dev_msk == 32'h01FFFFF2 && dut.attenuation_l == 6'd15,
+	      "split cmd_reg executes 0xC2 volume without clobbering km_dev_msk");
+	rd_km_data(d);
+
+	// PS/2 dy = -256 (ps2_mouse[7]=0, ps2_mouse[5]=1, ps2_mouse[23:16]=8'h00):
+	// must negate without 9-bit wrap to +63 down (NeXT y field 0x41), not -63 up!
+	@(posedge clk);
+	ps2m <= {~ps2m[24], 8'h00, 8'h00, 8'b0010_1000};
+	repeat (4) @(posedge clk);
+	rd_km_data(d);
+	check(d[15:9] == 7'h41, "PS/2 dy = -256 negates cleanly to +63 down (0x41)");
+
+	// TKL PrintScreen (ext=1, 0x7C -> 0x25) triggers warm reset even with km_address != 0
+	kms_cmd(8'hC5, 32'hEF040000); rd_km_data(d);
+	kms_cmd(8'hC6, 32'h23FFFFF2);
+	saw_soft_reset = 0;
+	key(1, 1, 8'h1F); rd_km_data(d);
+	key(1, 0, 8'h11); rd_km_data(d);
+	key(1, 1, 8'h7C);
+	repeat (2) @(posedge clk);
+	check(saw_soft_reset && !int_keymouse,
+	      "TKL Left Cmd + Left Alt + PrintScreen triggers soft_reset at non-zero km_address");
+	key(0, 1, 8'h7C); rd_km_data(d);
+	key(0, 0, 8'h11); rd_km_data(d);
+	key(0, 1, 8'h1F); rd_km_data(d);
+
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);
 	$finish;

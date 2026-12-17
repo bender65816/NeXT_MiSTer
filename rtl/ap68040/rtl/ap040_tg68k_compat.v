@@ -37,7 +37,8 @@ module ap040_tg68k_compat
 	// to the cache's fills (cache_line_*).  0: the 16-bit port, as the
 	// Minimig build and the CPU bench use it (NeXT_MiSTer docs/PERF_PLAN.md
 	// stage 3).
-	parameter AP040_BUS32 = 0
+	parameter AP040_BUS32 = 0,
+	parameter AP040_NEXT_MAP = 0
 )
 (
 	input         clk,
@@ -419,12 +420,15 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 	// the bypass out of simulation programs, which run at low addresses
 	// and would otherwise lose all I-cache coverage.
 	wire cache_chip = (mm_addr[31:21] == 11'd0);          // $000000-$1fffff
+	wire cache_next = (mm_addr[31:26] == 6'b000001) ||    // 0x04000000-0x07FFFFFF Main RAM
+	                  (mm_addr[31:17] == 15'h0000)  ||    // 0x00000000-0x0001FFFF Boot ROM overlay
+	                  (mm_addr[31:17] == {8'h01, 7'd0});  // 0x01000000-0x0101FFFF Boot ROM
 	wire cache_win =
 		((mm_addr[31:27] == cache_z3_base0) && cache_z3_ena0) ||
 		((mm_addr[31:28] == cache_z3_base1) && cache_z3_ena1) ||
 		(!mm_addr[31:24] && (mm_addr[23] ^ |mm_addr[22:21]) && cache_z2_ena) ||
 		cache_chip;
-	wire cache_allow = cache_allow_all | cache_win;
+	wire cache_allow = cache_allow_all | ((AP040_NEXT_MAP != 0) ? cache_next : cache_win);
 
 	ap040_cache cache (
 		.clk(clk),
@@ -452,7 +456,7 @@ if (AP040_ENABLE_CACHE != 0) begin : g_cache
 		.c_wdata(mm_wdata),
 		.c_fc(mm_fc),
 		.c_nocache(mm_nocache | ~cache_allow |
-		           (mm_instr & cache_chip & ~cache_allow_all)),
+		           (mm_instr & cache_chip & ~cache_allow_all & (AP040_NEXT_MAP == 0))),
 		// Post stores to on-board RAM as the MiSTer wrapper does (its
 		// predicate: RAM or the VRAM window); the cache drains them from
 		// its captured copy, so the bench needs no queue of its own.  The

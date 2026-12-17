@@ -70,7 +70,7 @@ always @(posedge clk) begin
 			else cur_cnt <= cur_cnt - 1'd1;
 		end
 
-		if (sel & we) begin
+		if (sel & we & !addr[1]) begin
 			if (!addr[2]) begin
 				if (be[1]) hc0 <= wdata[15:8];
 				if (be[0]) hc1 <= wdata[7:0];
@@ -82,12 +82,13 @@ always @(posedge clk) begin
 					latch_val <= {hc0, hc1};
 					cur_cnt   <= {hc0, hc1};
 				end
+				int_set <= 0;
 				int_clr <= 1;
 			end
 		end
 
 		// HardclockReadCSR releases INT_TIMER
-		if (sel & rd & addr[2]) int_clr <= 1;
+		if (sel & rd & addr[2] & !addr[1]) int_clr <= 1;
 	end
 end
 

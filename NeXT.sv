@@ -271,7 +271,9 @@ always @(posedge clk_sys) begin
 		end
 	end else if (nv_old_ack && !sd_ack_v[6]) begin
 		nv_busy <= 1'b0;
-		if (nv_loading) begin
+		if (!nv_loading) begin
+			nv_loaded <= 1'b1;
+		end else begin
 			nv_loading <= 1'b0;
 			nv_loaded  <= nv_seen_nz;
 			nv_rst_cnt <= 5'h1F;
@@ -286,8 +288,12 @@ end
 // Registered so the net can ride a global network (NeXT.qsf GLOBAL_SIGNAL):
 // it fans out to some 5,500 registers and was the largest net on ordinary
 // routing in a design whose peak interconnect usage sits at 95%.
-reg  reset = 1;
-always @(posedge clk_sys) reset <= RESET | status[0] | buttons[1] | rom_download | ~rom_loaded | (nv_rst_cnt != 5'd0);
+reg [1:0] rst_sync = 2'b11;
+reg       reset = 1;
+always @(posedge clk_sys) begin
+	rst_sync <= {rst_sync[0], RESET};
+	reset    <= rst_sync[1] | status[0] | buttons[1] | rom_download | ~rom_loaded | (nv_rst_cnt != 5'd0);
+end
 
 // Codec sound input (CHANNEL_SOUNDIN 0x80 + LTC2308 ADC 321-tap M10K FIR) is
 // enabled by default; define NEXT_NO_SND_IN=1 only for stripped area builds.

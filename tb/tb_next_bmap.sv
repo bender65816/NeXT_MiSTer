@@ -40,7 +40,8 @@ next_bmap dut
 	.tpe_select(tpe_select),
 	.dsp_hreq_en(),
 	.dsp_txdn_en(),
-	.soft_reset(soft_reset)
+	.soft_reset(soft_reset),
+	.busy()
 );
 
 integer errors = 0;

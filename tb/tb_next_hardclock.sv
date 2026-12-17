@@ -142,6 +142,7 @@ initial begin
 	repeat (10) @(posedge clk);
 	reset = 0;
 	repeat (10) @(posedge clk);
+	check(intc.mask == 32'h80027640, "intc reset initializes non-Turbo FORCED_MASK (INT_NMI enabled)");
 
 	// unmask INT_TIMER
 	intc_write_mask(32'h20000000);
@@ -230,6 +231,13 @@ initial begin
 	d_sel <= 0; d_we <= 0;
 	repeat (2) @(posedge clk);
 	check(ipl == 3'd0, "CHANNEL_VIDEO CLRCOMPLETE clears COMPLETE and releases INT_VIDEO");
+
+	// Two-half 32-bit write to 0x02016004 (addr=4 then addr=6 with 0x0000)
+	// must NOT overwrite hardclock CSR on the unmapped +6 sub-cycle.
+	timer_write(3'd4, 2'b11, 16'h8000);
+	timer_write(3'd6, 2'b11, 16'h0000);
+	@(posedge clk);
+	check(timer.csr == 8'h80, "32-bit write to 0x02016004 preserves CSR across +6 lower-half sub-cycle");
 
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

@@ -246,6 +246,16 @@ initial begin
 	// the port is per 32-bit word: a request never straddles a line
 	check(ddr_addr[0] == 1'b0 || ddr_burst == 8'd1, "line reads are 16-byte aligned");
 
+	// Warm sys_reset mid-burst: dropping ram_req before beat 0/1 arrives must
+	// drain the orphaned burst cleanly and serve the post-reset ram_req's true data.
+	@(posedge clk);
+	ram_addr <= 24'h742; ram_we <= 0; ram_req <= 1;
+	@(posedge clk); @(posedge clk); // burst launched (busy=1, acked=0)
+	ram_req <= 0;                   // warm sys_reset drops ram_req mid-flight!
+	@(posedge clk);
+	rd(24'h781, d, cost);
+	check(d == mem[24'h781], "warm-reset mid-burst orphan drains without corrupting post-reset read");
+
 	if (errors == 0) $display("ALL PASS");
 	else $display("%0d FAILURES", errors);
 	$finish;

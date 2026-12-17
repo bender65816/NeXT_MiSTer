@@ -173,9 +173,9 @@ module next_system #(
 
 	output        led,
 
-	// signed 16-bit stereo audio out (44.1 kHz sample rate)
-	output signed [15:0] audio_l,
-	output signed [15:0] audio_r,
+	// signed 16-bit stereo audio out (44.1 kHz sample rate, registered in clk domain)
+	output reg signed [15:0] audio_l,
+	output reg signed [15:0] audio_r,
 	input signed [15:0] audio_in,
 
 	// ethernet frame bridge (next_enet_bridge in the emu top)
@@ -402,7 +402,8 @@ ap040_tg68k_compat #(
 	.AP040_POST_LO(32'h0400_0000),
 	.AP040_POST_HI(32'h0800_0000),
 	.AP040_DEBUG_EXCEPTIONS(DEBUG_EXCEPTIONS),
-	.AP040_BUS32(1)
+	.AP040_BUS32(1),
+	.AP040_NEXT_MAP(1)
 ) cpu
 (
 	.clk(clk),
@@ -416,7 +417,7 @@ ap040_tg68k_compat #(
 	// the OS marks device pages noncacheable through the MMU).  The
 	// Amiga-specific window inputs stay off.  DMA writes to main RAM
 	// are snooped so the data cache never holds stale lines.
-	.cache_allow_all(1'b1),
+	.cache_allow_all(1'b0),
 	.cache_snoop_stb(dma_snoop_stb),
 	.cache_snoop_addr(dma_snoop_addr),
 	.cache_z2_ena(1'b0),
@@ -624,7 +625,7 @@ reg  walker_busy;
 
 // internal read data mux (valid in cycle S_INT)
 wire [15:0] rom_q, vram_q, io_rdata, bmap_rdata, nbic_rdata;
-wire        bmap_tpe_select;
+wire        bmap_tpe_select, bmap_busy;
 // NeXT MWF mirror reads return hardware constants (MWF0 = all-ones, MWF1..3 = 0).
 wire [15:0] vram_rdata = d_vram_mwf ? ((cpu_addr[25:24] == 2'd0) ? 16'hFFFF : 16'h0000) : vram_q;
 wire [15:0] int_rdata = sel_rom  ? rom_q :
@@ -840,7 +841,7 @@ always @(posedge clk) begin
 						end
 					end
 				end
-				else begin
+				else if (!(d_bmap && bmap_busy)) begin
 					// 16-bit target: first sub-cycle (the upper half unless
 					// it has no byte enabled)
 					sel_rom  <= d_rom;
@@ -1531,8 +1532,10 @@ next_kms_snd #(.CLK_HZ(CLK_HZ), .CLK_REAL_HZ(CLK_REAL_HZ)) kms_snd
 wire signed [15:0] kms_l, kms_r, cd_l, cd_r, dsp_ssi_l, dsp_ssi_r;
 wire signed [17:0] mix_l = {{2{kms_l[15]}}, kms_l} + {{2{cd_l[15]}}, cd_l} + {{2{dsp_ssi_l[15]}}, dsp_ssi_l};
 wire signed [17:0] mix_r = {{2{kms_r[15]}}, kms_r} + {{2{cd_r[15]}}, cd_r} + {{2{dsp_ssi_r[15]}}, dsp_ssi_r};
-assign audio_l = (mix_l > 18'sd32767) ? 16'h7FFF : (mix_l < -18'sd32768) ? 16'h8000 : mix_l[15:0];
-assign audio_r = (mix_r > 18'sd32767) ? 16'h7FFF : (mix_r < -18'sd32768) ? 16'h8000 : mix_r[15:0];
+always @(posedge clk) begin
+	audio_l <= (mix_l > 18'sd32767) ? 16'sh7FFF : (mix_l < -18'sd32768) ? -16'sd32768 : mix_l[15:0];
+	audio_r <= (mix_r > 18'sd32767) ? 16'sh7FFF : (mix_r < -18'sd32768) ? -16'sd32768 : mix_r[15:0];
+end
 
 generate if (SND_IN_EN != 0) begin : g_snd_in
 	next_snd_in #(.CLK_REAL_HZ(CLK_REAL_HZ)) snd_in
@@ -1841,7 +1844,8 @@ next_bmap bmap
 	.tpe_select(bmap_tpe_select),
 	.dsp_hreq_en(bmap_dsp_hreq_en),
 	.dsp_txdn_en(bmap_dsp_txdn_en),
-	.soft_reset(bmap_soft_reset)
+	.soft_reset(bmap_soft_reset),
+	.busy(bmap_busy)
 );
 
 // interrupt controller
