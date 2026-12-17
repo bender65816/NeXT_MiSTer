@@ -66,6 +66,10 @@ if {![info exists ::env(NEXT_FIT_QUADRA)] || $::env(NEXT_FIT_QUADRA) ne "0"} {
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_enet_dma:enet"
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_kms_snd:kms_snd"
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_m2m_dma:m2m_dma"
+	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_scr:scr"
+	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_scc:scc_dev"
+	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_cd_audio:cd_audio"
+	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_printer:printer"
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_enet_bridge:enet_bridge"
 	set_global_assignment -name FITTER_AGGRESSIVE_ROUTABILITY_OPTIMIZATION ALWAYS
 	set_global_assignment -name ALM_REGISTER_PACKING_EFFORT HIGH

@@ -184,8 +184,10 @@ reg [15:0] pc, sr, la, lc, lc_save;
 reg  [7:0] omr;
 reg  [5:0] sp;
 reg [15:0] ssh, ssl;
-(* ramstyle = "M10K, no_rw_check" *) reg [3:0][7:0] stack_ram [0:15];
-reg [31:0] stk_q;
+(* ramstyle = "M10K, no_rw_check" *) reg [15:0] stack_ram_h [0:15];
+(* ramstyle = "M10K, no_rw_check" *) reg [15:0] stack_ram_l [0:15];
+reg [15:0] stk_qh, stk_ql;
+wire [31:0] stk_q = {stk_qh, stk_ql};
 reg  [3:0] stk_ridx_q;
 reg [15:1] stk_h_valid, stk_l_valid;
 reg  [1:0] stk2_mode;
@@ -196,10 +198,11 @@ reg        stk2_lf;
 `ifdef VERILATOR
 initial begin
 	for (mi = 0; mi < 16; mi = mi + 1) begin
-		stack_ram[mi] = 32'd0;
-		r_mlab[mi]    = 16'd0;
-		n_mlab[mi]    = 16'd0;
-		m_mlab[mi]    = 16'hFFFF;
+		stack_ram_h[mi] = 16'd0;
+		stack_ram_l[mi] = 16'd0;
+		r_mlab[mi]      = 16'd0;
+		n_mlab[mi]      = 16'd0;
+		m_mlab[mi]      = 16'hFFFF;
 	end
 end
 `endif
@@ -2903,16 +2906,11 @@ always @(posedge clk) begin : main_seq
 	end
 
 	if (!reset && scr2_dsp_reset_n) begin
-		if (stk_h_we) begin
-			stack_ram[stk_wa][3] <= stk_h_wd[15:8];
-			stack_ram[stk_wa][2] <= stk_h_wd[7:0];
-		end
-		if (stk_l_we) begin
-			stack_ram[stk_wa][1] <= stk_l_wd[15:8];
-			stack_ram[stk_wa][0] <= stk_l_wd[7:0];
-		end
+		if (stk_h_we) stack_ram_h[stk_wa] <= stk_h_wd;
+		if (stk_l_we) stack_ram_l[stk_wa] <= stk_l_wd;
 	end
-	stk_q <= stack_ram[stk_ridx];
+	stk_qh <= stack_ram_h[stk_ridx];
+	stk_ql <= stack_ram_l[stk_ridx];
 end
 
 endmodule

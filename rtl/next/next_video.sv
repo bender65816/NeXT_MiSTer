@@ -112,13 +112,14 @@ function automatic [5:0] bright_lfsr_lvl;
 endfunction
 
 reg [6:0] bright_s1 = 7'h50, bright_s2 = 7'h50, bright_s3 = 7'h50, bright_lat = 7'h50;
+(* romstyle = "M10K" *) reg [5:0] bright_lvl = 6'd61;
 always @(posedge clk) begin
-	bright_s1 <= bright;
-	bright_s2 <= bright_s1;
-	bright_s3 <= bright_s2;
+	bright_s1  <= bright;
+	bright_s2  <= bright_s1;
+	bright_s3  <= bright_s2;
 	if (bright_s3 == bright_s2) bright_lat <= bright_s2;
+	bright_lvl <= bright_lfsr_lvl(bright_lat[5:0]);
 end
-wire [5:0] bright_lvl = bright_lfsr_lvl(bright_lat[5:0]);
 wire [6:0] b_scale = (bright_lvl >= 6'h3D) ? 7'd64 : ({1'b0, bright_lvl} + 7'd3);
 wire [1:0] px = sr[15:14];
 wire [14:0] gray_prod = ({8'd0, b_scale} * {7'd0, {4{~px}}});
