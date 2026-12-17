@@ -193,6 +193,8 @@ module next_system #(
 	output        brx_ready,
 	output [47:0] enet_mac,
 	output  [1:0] enet_rx_mode,
+	output        enet_mac_valid,
+	output        enet_mac_stb,
 
 	// Z8530 SCC serial / MIDI channels
 	output        scc_txd_a,
@@ -359,12 +361,13 @@ wire clkena = b_busy | berr_hold | (pace & ~dbcc_stall);
 
 wire bmap_soft_reset, kms_soft_reset, rtc_powerdown;
 reg  [3:0] warm_rst_cnt = 4'd0;
+reg        sys_reset    = 1'b1;
 always @(posedge clk) begin
 	if (reset) warm_rst_cnt <= 4'd0;
 	else if (bmap_soft_reset | kms_soft_reset | rtc_powerdown) warm_rst_cnt <= 4'hF;
 	else if (warm_rst_cnt != 4'd0) warm_rst_cnt <= warm_rst_cnt - 4'd1;
+	sys_reset <= reset | (warm_rst_cnt != 4'd0);
 end
-wire sys_reset = reset | (warm_rst_cnt != 4'd0);
 
 always @(posedge clk) begin
 	dbcc_prev <= in_dbcc;
@@ -1438,6 +1441,8 @@ next_enet_dma #(.CLK_HZ(CLK_HZ)) enet
 	.brx_ready(brx_ready),
 	.enet_mac(enet_mac),
 	.enet_rx_mode(enet_rx_mode),
+	.enet_mac_valid(enet_mac_valid),
+	.enet_mac_stb(enet_mac_stb),
 	.int_en_tx(int_en_tx),
 	.int_en_rx(int_en_rx),
 	.int_en_tx_dma(int_en_tx_dma),

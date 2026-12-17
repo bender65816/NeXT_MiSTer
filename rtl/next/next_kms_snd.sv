@@ -195,7 +195,6 @@ assign int_snd_ovrun = snd_underrun | sndin_overrun;
 
 reg  [7:0] s_csr;
 reg [31:0] s_next, s_limit, s_start, s_stop;
-reg [31:0] s_snext, s_slimit, s_sstart, s_sstop;
 
 assign int_snd_out_dma = s_csr[3];
 
@@ -220,16 +219,13 @@ wire [7:0] kms_rd_odd =
 	(addr[3:1] == 3'h4) ? km_data[23:16] :
 	(addr[3:1] == 3'h5) ? km_data[7:0] : 8'h00;
 
-wire [31:0] sptr_q = (addr[3:2] == 2'd0) ? s_snext :
-                     (addr[3:2] == 2'd1) ? s_slimit :
-                     (addr[3:2] == 2'd2) ? s_sstart : s_sstop;
 wire [31:0] ptr_q  = (addr[3:2] == 2'd0) ? s_next :
                      (addr[3:2] == 2'd1) ? s_limit :
                      (addr[3:2] == 2'd2) ? s_start : s_stop;
 
 assign rdata = sel_kms  ? {kms_rd_even, kms_rd_odd} :
                sel_csr  ? (addr[1] ? 16'h0000 : {s_csr, 8'h00}) :
-               sel_sptr ? (addr[1] ? sptr_q[15:0] : sptr_q[31:16]) :
+               sel_sptr ? 16'h0000 :
                sel_ptr  ? (addr[1] ? ptr_q[15:0] : ptr_q[31:16]) :
                sel_ini  ? (addr[1] ? s_next[15:0] : s_next[31:16]) : 16'h0000;
 
@@ -679,7 +675,6 @@ always @(posedge clk) begin
 		snd_underrun <= 0;
 		s_csr <= 0;
 		s_next <= 0; s_limit <= 0; s_start <= 0; s_stop <= 0;
-		s_snext <= 0; s_slimit <= 0; s_sstart <= 0; s_sstop <= 0;
 		est <= E_IDLE;
 		poll <= 0;
 		uspresc <= 0;
@@ -878,14 +873,6 @@ always @(posedge clk) begin
 			if (csr_or[3]) s_csr[3] <= 0;
 		end
 
-		if (sel_sptr & we) begin
-			case (addr[3:2])
-				2'd0: begin if (!addr[1]) begin if (be[1]) s_snext[31:24] <= wdata[15:8]; if (be[0]) s_snext[23:16] <= wdata[7:0]; end else begin if (be[1]) s_snext[15:8] <= wdata[15:8]; if (be[0]) s_snext[7:0] <= wdata[7:0]; end end
-				2'd1: begin if (!addr[1]) begin if (be[1]) s_slimit[31:24] <= wdata[15:8]; if (be[0]) s_slimit[23:16] <= wdata[7:0]; end else begin if (be[1]) s_slimit[15:8] <= wdata[15:8]; if (be[0]) s_slimit[7:0] <= wdata[7:0]; end end
-				2'd2: begin if (!addr[1]) begin if (be[1]) s_sstart[31:24] <= wdata[15:8]; if (be[0]) s_sstart[23:16] <= wdata[7:0]; end else begin if (be[1]) s_sstart[15:8] <= wdata[15:8]; if (be[0]) s_sstart[7:0] <= wdata[7:0]; end end
-				2'd3: begin if (!addr[1]) begin if (be[1]) s_sstop[31:24] <= wdata[15:8]; if (be[0]) s_sstop[23:16] <= wdata[7:0]; end else begin if (be[1]) s_sstop[15:8] <= wdata[15:8]; if (be[0]) s_sstop[7:0] <= wdata[7:0]; end end
-			endcase
-		end
 		if (sel_ptr & we) begin
 			case (addr[3:2])
 				2'd0: begin if (!addr[1]) begin if (be[1]) s_next[31:24] <= wdata[15:8]; if (be[0]) s_next[23:16] <= wdata[7:0]; end else begin if (be[1]) s_next[15:8] <= wdata[15:8]; if (be[0]) s_next[7:0] <= wdata[7:0]; end end

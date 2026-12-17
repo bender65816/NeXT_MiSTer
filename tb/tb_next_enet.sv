@@ -54,6 +54,7 @@ next_enet_dma #(.CLK_HZ(1000000)) dut
 	.btx_q(), .btx_ack(), .btx_done(1'b0),
 	.brx_start(brx_start), .brx_len(brx_len), .brx_valid(brx_valid),
 	.brx_data(brx_data), .brx_ready(brx_ready), .enet_mac(), .enet_rx_mode(),
+	.enet_mac_valid(), .enet_mac_stb(),
 	.int_en_tx(int_en_tx), .int_en_rx(int_en_rx),
 	.int_en_tx_dma(int_en_tx_dma), .int_en_rx_dma(int_en_rx_dma)
 );

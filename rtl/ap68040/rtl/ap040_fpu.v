@@ -43,6 +43,8 @@ module ap040_fpu
 	input       [2:0] src_fmt,     // extension word [12:10] (opclass 2/3)
 	input       [2:0] src_r,       // FPm
 	input       [2:0] dst_r,       // FPn
+	input       [2:0] src_r_pre,   // pre-decode FPm address for synchronous M10K read
+	input       [2:0] dst_r_pre,   // pre-decode FPn address for synchronous M10K read
 	input      [95:0] din,         // memory operand, left aligned
 	output reg        done,
 	// the operation has passed operand classification: unimp/unsupp can no
@@ -263,7 +265,7 @@ localparam F_RESTORE_A = 5'd18; // finish ET15 denormalization, shift FPTEMP
 localparam F_RESTORE_B = 5'd19; // finish FPTE15 denormalization
 localparam F_RESTORE_N = 5'd20; // normalize the prepared destination
 
-reg  [4:0] fst;
+(* syn_encoding = "user" *) reg [4:0] fst;
 // unimp/unsupp decisions are made in the dispatch cycle (register
 // sources, still F_IDLE), during source conversion (F_SRC), and by the
 // destination-operand checks in F_EXEC and F_BIN.  Only the arithmetic
@@ -306,7 +308,7 @@ reg [131:0] srad;             // sqrt radicand feed
 reg   [6:0] loop_n;
 reg [127:0] mul_pd;           // registered DSP full product (F_MULT)
 reg   [3:0] op_kind;          // 0 none, 1 add, 2 mul, 3 div, 4 sqrt
-reg   [4:0] sh_ret;           // staged shifter return state
+(* syn_encoding = "user" *) reg [4:0] sh_ret;           // staged shifter return state
 reg   [1:0] r_pr;             // rounding precision latched for F_UNFL
 reg signed [17:0] e_w;        // working exponent (wrap safe)
 
@@ -454,8 +456,8 @@ ap040_fp_regfile fpregs
 (
 	.clk(clk), .ce(ce), .we(fr_bank_we),
 	.waddr(fr_bank_wa), .wdata(fr_bank_wd),
-	.raddr_a(src_r), .rdata_a(fr_src_raw),
-	.raddr_b(dst_r), .rdata_b(fr_dst_raw)
+	.raddr_a(src_r_pre), .rdata_a(fr_src_raw),
+	.raddr_b(dst_r_pre), .rdata_b(fr_dst_raw)
 );
 
 integer k;
@@ -2312,33 +2314,22 @@ module ap040_fp_regfile
 	input       [2:0] waddr,
 	input      [79:0] wdata,
 	input       [2:0] raddr_a,
-	output     [79:0] rdata_a,
+	output reg [79:0] rdata_a,
 	input       [2:0] raddr_b,
-	output     [79:0] rdata_b
+	output reg [79:0] rdata_b
 );
 
-(* ramstyle = "MLAB, no_rw_check" *) reg [79:0] bank_a [0:7];
-(* ramstyle = "MLAB, no_rw_check" *) reg [79:0] bank_b [0:7];
-// Defer MLAB writes by one ce cycle and bypass same-address reads combinationally
-// (matching ap040_regfile.v) to avoid Cyclone V MLAB async read-during-write hazards.
-reg        pend_we = 1'b0;
-reg  [2:0] pend_waddr = 3'd0;
-reg [79:0] pend_wdata = 80'd0;
-
-assign rdata_a = (pend_we && pend_waddr == raddr_a) ? pend_wdata : bank_a[raddr_a];
-assign rdata_b = (pend_we && pend_waddr == raddr_b) ? pend_wdata : bank_b[raddr_b];
+(* ramstyle = "M10K, no_rw_check" *) reg [79:0] bank_a [0:7];
+(* ramstyle = "M10K, no_rw_check" *) reg [79:0] bank_b [0:7];
 
 always @(posedge clk) begin
 	if (ce) begin
-		if (pend_we) begin
-			bank_a[pend_waddr] <= pend_wdata;
-			bank_b[pend_waddr] <= pend_wdata;
-		end
-		pend_we <= we;
 		if (we) begin
-			pend_waddr <= waddr;
-			pend_wdata <= wdata;
+			bank_a[waddr] <= wdata;
+			bank_b[waddr] <= wdata;
 		end
+		rdata_a <= bank_a[raddr_a];
+		rdata_b <= bank_b[raddr_b];
 	end
 end
 

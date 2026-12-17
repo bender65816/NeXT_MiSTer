@@ -10,7 +10,7 @@ reg nreset = 0, ce = 0;
 ap040_fpu dut (
     .clk(clk), .nreset(nreset), .ce(ce), .req(1'b0),
     .op_class(3'd0), .opmode(7'd0), .src_fmt(3'd0),
-    .src_r(3'd0), .dst_r(3'd0), .din(96'd0),
+    .src_r(3'd0), .dst_r(3'd0), .src_r_pre(3'd0), .dst_r_pre(3'd0), .din(96'd0),
     .cr_sel(2'd0), .cr_we(1'b0), .cr_wdata(32'd0), .bsun_req(1'b0),
     .ia_we(1'b0), .ia_wdata(32'd0), .fm_sel(3'd0), .fm_we(1'b0),
     .fm_wdata(96'd0), .fsave_ack(1'b0), .frestore_idle(1'b0),

@@ -164,6 +164,7 @@ next_system #(
 	.btx_q(btx_q), .btx_ack(btx_ack), .btx_done(btx_done),
 	.brx_start(brx_start), .brx_len(brx_len), .brx_valid(brx_valid),
 	.brx_data(brx_data), .brx_ready(brx_ready), .enet_mac(enet_mac), .enet_rx_mode(enet_rx_mode),
+	.enet_mac_valid(enet_mac_valid), .enet_mac_stb(enet_mac_stb),
 	.scc_txd_a(), .scc_rxd_a(1'b1),
 	.scc_cts_a_n(1'b0), .scc_dcd_a_n(1'b0), .scc_rts_a_n(), .scc_dtr_a_n(),
 	.scc_txd_b(), .scc_rxd_b(1'b1),
@@ -286,6 +287,7 @@ wire [10:0] brx_len;
 wire  [7:0] brx_data;
 wire [47:0] enet_mac;
 wire  [1:0] enet_rx_mode;
+wire        enet_mac_valid, enet_mac_stb;
 
 reg         net_enable = 1;
 // +rtc: seed the NeXT clock as the HPS would, one TIMESTAMP update shortly
@@ -310,6 +312,8 @@ next_enet_bridge #(.CLK_HZ(50000000)) bridge
 	.brx_data(brx_data), .brx_ready(brx_ready),
 	.guest_mac(enet_mac),
 	.guest_rx_mode(enet_rx_mode),
+	.guest_mac_valid(enet_mac_valid),
+	.guest_mac_stb(enet_mac_stb),
 	.m_req(eb_req), .m_we(eb_we), .m_addr(eb_addr), .m_wdata(eb_wdata),
 	.m_rdata(eb_rdata), .m_ack(eb_ack)
 );

@@ -75,7 +75,6 @@ reg  [7:0] lp0, lp1, lp2, lp3;
 //----------------------------------------------------------------------------
 reg  [7:0] d_csr;                     // [0] enable [1] supdate [3] complete [4] busexc
 reg [31:0] d_next, d_limit, d_start, d_stop;
-reg [31:0] d_snext, d_slimit, d_sstart, d_sstop;   // saved (plain storage)
 
 assign int_printer     = 1'b0;        // no printer feeds an event back
 assign int_printer_dma = d_csr[3];    // COMPLETE
@@ -130,7 +129,6 @@ always @(posedge clk) begin
 		lp0 <= 0; lp1 <= 0; lp2 <= 0; lp3 <= 0;
 		d_csr <= 0;
 		d_next <= 0; d_limit <= 0; d_start <= 0; d_stop <= 0;
-		d_snext <= 0; d_slimit <= 0; d_sstart <= 0; d_sstop <= 0;
 		est <= E_IDLE;
 		m_req <= 0;
 	end
