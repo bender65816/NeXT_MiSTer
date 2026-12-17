@@ -229,6 +229,23 @@ static void disk_vhd_and_wbuf(void)
 	check(shim_write_calls == 0, "write buffer: dirty sector staged at LBA 40");
 	int r_rd = next_sd_service(0, &f, 1, 40, 512, 0);
 	check(r_rd == 0 && shim_write_calls == 1, "write buffer: overlapping read flushes dirty run before generic read");
+
+	// Reproduce real Main_MiSTer user_io.cpp unmount sequence: f.path is "" and
+	// FileClose(&f) closes filp BEFORE next_unmount(0) flushes pending runs.
+	f.path[0] = 0;
+	memset(shim_spi_buf, 0x5E, 512);
+	next_sd_service(0, &f, 2, 41, 512, 0);
+	FileClose(&f);
+	next_unmount(0);
+	{
+		FILE *vf = fopen(vhd_path, "rb");
+		uint8_t chk[512] = {};
+		if (vf) { fseek(vf, 41 * 512, SEEK_SET); (void)fread(chk, 1, 512, vf); fclose(vf); }
+		int ok41 = 1;
+		for (int j = 0; j < 512; j++) if (chk[j] != 0x5E) ok41 = 0;
+		check(ok41, "write buffer: unmount flushes dirty run via dup fd even when f.path is empty and filp is closed");
+	}
+	return;
 #endif
 
 	FileClose(&f);
@@ -365,6 +382,59 @@ static void mo_raw_od(const uint8_t *vec)
 	      "CD-Extra: next_cdrom_fill reads Track 2 PVD at disc-absolute LBA 166*4 without double-adding start");
 	next_unmount(NEXT_CDROM_SLOT);
 	FileClose(&f);
+
+	// Direct slot-5 raw .od image swap while a partial sector write is still dirty:
+	// user_io.cpp replaces sd_image[5].filp via FileClose+FileOpen BEFORE next_mount_hook.
+	// Disk A must receive the flushed sector and Disk B must NOT be overwritten.
+	const char *od_a = "build/host/test_swap_a.od";
+	const char *od_b = "build/host/test_swap_b.od";
+	for (int k = 0; k < 2; k++)
+	{
+		FILE *sf = fopen(k == 0 ? od_a : od_b, "wb");
+		uint8_t fill[1024];
+		memset(fill, k == 0 ? 0x11 : 0x22, sizeof(fill));
+		for (int s = 0; s < 4; s++) fwrite(fill, 1, 1024, sf);
+		fclose(sf);
+	}
+	FileOpen(&f, od_a, 1);
+	writable = 1;
+	next_mount_hook(NEXT_MO_SLOT, od_a, &f, &writable);
+	{
+		uint8_t enc0[1296];
+		memset(enc0, 0, sizeof(enc0));
+		memset(enc0, 0x7A, 1024);
+		next_rs_encode(enc0);
+		uint8_t b0[512], b1[512], b2[512];
+		next_mo_read(0, b0, 512);
+		next_mo_read(1, b1, 512);
+		next_mo_read(2, b2, 512);
+		memcpy(b0, enc0, 512);
+		memcpy(b1, enc0 + 512, 512);
+		memcpy(b2, enc0 + 1024, 272);
+		next_mo_write(2, b2, 512);
+		next_mo_write(0, b0, 512);
+		next_mo_write(1, b1, 512);
+	}
+	// Simulate user_io.cpp direct swap onto the same fileTYPE f before next_mount_hook:
+	FileClose(&f);
+	FileOpen(&f, od_b, 1);
+	writable = 1;
+	next_mount_hook(NEXT_MO_SLOT, od_b, &f, &writable);
+	next_unmount(NEXT_MO_SLOT);
+	FileClose(&f);
+	{
+		uint8_t chk_a[1024] = {}, chk_b[1024] = {};
+		FILE *fa = fopen(od_a, "rb"), *fb = fopen(od_b, "rb");
+		if (fa) { (void)fread(chk_a, 1, 1024, fa); fclose(fa); }
+		if (fb) { (void)fread(chk_b, 1, 1024, fb); fclose(fb); }
+		int oka = 1, okb = 1;
+		for (int i = 0; i < 1024; i++)
+		{
+			if (chk_a[i] != 0x7A) oka = 0;
+			if (chk_b[i] != 0x22) okb = 0;
+		}
+		check(oka && okb, "raw MO: direct slot-5 swap flushes dirty sector to old image without corrupting new image");
+	}
 }
 #endif
 
