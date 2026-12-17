@@ -111,9 +111,10 @@ reg  [7:0] tx_csr, rx_csr;
 reg [31:0] tx_next, tx_limit, tx_start, tx_stop;
 reg [31:0] rx_next, rx_limit, rx_start, rx_stop;
 reg [31:0] tx_snext, rx_snext, rx_slimit;
+reg        rx_hold_once, rx_reirq;
 
 assign int_en_tx_dma = tx_csr[CSR_COMPLETE];
-assign int_en_rx_dma = rx_csr[CSR_COMPLETE];
+assign int_en_rx_dma = rx_csr[CSR_COMPLETE] & ~rx_reirq;
 
 // EN_EOP 0x80000000, EN_BOP 0x40000000
 wire [31:0] tx_limit_addr = tx_limit & 32'h3FFFFFFF;
@@ -322,10 +323,25 @@ endtask
 task automatic csr_cmd_rx;
 	input [7:0] cmd;
 	begin
-		if (cmd[4]) rx_csr <= rx_csr & ~8'b00011011;
-		if (cmd[1]) rx_csr[CSR_SUPDATE] <= 1;
-		if (cmd[0]) rx_csr[CSR_ENABLE] <= 1;
-		if (cmd[3]) rx_csr[CSR_COMPLETE] <= 0;
+		if (cmd[4]) begin
+			rx_csr <= rx_csr & ~8'b00011011;
+		end
+		else if (cmd[1] && cmd[3] && !cmd[0] && rx_csr[CSR_COMPLETE] && !rx_csr[CSR_ENABLE]) begin
+			// Late ISR chain race recovery: Buffer 2 completed while Buffer 1's
+			// _dma_intr was preparing Buffer 3 (SETSUPDATE | CLRCOMPLETE).
+			// Promote start/stop immediately and re-edge INT_EN_RX_DMA for Buffer 2.
+			rx_next <= rx_start;
+			rx_limit <= rx_stop;
+			rx_csr[CSR_ENABLE] <= 1'b1;
+			rx_csr[CSR_SUPDATE] <= 1'b0;
+			rx_csr[CSR_COMPLETE] <= 1'b1;
+			rx_reirq <= 1'b1;
+		end
+		else begin
+			if (cmd[1]) rx_csr[CSR_SUPDATE] <= 1;
+			if (cmd[0]) rx_csr[CSR_ENABLE] <= 1;
+			if (cmd[3]) rx_csr[CSR_COMPLETE] <= 0;
+		end
 	end
 endtask
 
@@ -412,6 +428,7 @@ always @(posedge clk) begin
 		tx_next <= 0; tx_limit <= 0; tx_start <= 0; tx_stop <= 0;
 		rx_next <= 0; rx_limit <= 0; rx_start <= 0; rx_stop <= 0;
 		tx_snext <= 0; rx_snext <= 0; rx_slimit <= 0;
+		rx_hold_once <= 0; rx_reirq <= 0;
 		pkt_valid_len <= 0;
 		tx_len <= 0; rx_len <= 0; rx_pos <= 0;
 		rx_from_loop <= 0; rx_chained <= 0;
@@ -421,6 +438,8 @@ always @(posedge clk) begin
 		tickcnt <= 0;
 	end
 	else begin
+		rx_reirq <= 1'b0;
+		if (!rx_csr[CSR_COMPLETE] || rx_csr[CSR_SUPDATE]) rx_hold_once <= 1'b0;
 		tickcnt <= tick ? 1'd0 : tickcnt + 1'd1;
 
 		//------------------------------------------------------------
@@ -510,17 +529,29 @@ always @(posedge clk) begin
 					rx_chained <= 0;
 					tx_status <= tx_status & ~TXSTAT_NET_BUSY;
 				end
+				else if (rx_csr[CSR_COMPLETE] && !rx_csr[CSR_SUPDATE] && (rx_pos == 0) && !rx_hold_once) begin
+					// Defer new frame by 1 tick while previous completion ISR chains next ring buffer
+					rx_hold_once <= 1'b1;
+				end
 				else begin
+					rx_hold_once <= 1'b0;
 					if (rx_pos == 0) rx_snext <= rx_next;
 					rx_status <= rx_status & ~RXSTAT_PKT_OK;
 					est <= E_RX_PRE;
 				end
 			end
-			else if (tx_status[7] && tx_csr[CSR_ENABLE]) begin
-				// transmit: gather bytes from memory (the frame goes to
-				// the loopback path or to the bridge at E_TX_END)
-				if (tx_len == 0) tx_snext <= tx_next;
-				est <= E_TX_RD;
+			else if (tx_status[7]) begin
+				if (tx_csr[CSR_ENABLE]) begin
+					// transmit: gather bytes from memory (the frame goes to
+					// the loopback path or to the bridge at E_TX_END)
+					if (tx_len == 0) tx_snext <= tx_next;
+					est <= E_TX_RD;
+				end
+				else if (tx_len != 0) begin
+					// DMA stayed disabled across tick without EN_EOP: transmitter underflow (ethernet.c:551)
+					tx_status <= (tx_status | TXSTAT_UNDERFLOW) & ~TXSTAT_TX_RECVD;
+					tx_len <= 0;
+				end
 			end
 		end
 
@@ -547,8 +578,6 @@ always @(posedge clk) begin
 
 		E_TX_END: begin : tx_end
 			reg [11:0] eff_len;
-			reg        was_supdate;
-			was_supdate = tx_csr[CSR_SUPDATE];
 			dma_done_tx;
 			if (tx_limit[31]) begin
 				// EN_EOP: packet complete.  The channel gathers 15 bytes
@@ -589,14 +618,9 @@ always @(posedge clk) begin
 					end
 				end
 			end
-			else if (was_supdate) begin
-				// Chained TX segment: continue gathering next buffer on next tick
-				est <= E_IDLE;
-			end
 			else begin
-				// DMA ended without EN_EOP or SUPDATE: transmitter underflow
-				tx_status <= (tx_status | TXSTAT_UNDERFLOW) & ~TXSTAT_TX_RECVD;
-				tx_len <= 0;
+				// Non-EOP segment complete: wait for chained buffer (SUPDATE or ISR re-enable)
+				// on next tick; raises TXSTAT_UNDERFLOW on next tick only if DMA stays disabled.
 				est <= E_IDLE;
 			end
 		end
