@@ -23,22 +23,27 @@ set -eu
 cd "$(dirname "$0")"
 
 RTL=../rtl/next
-CPU=../rtl/ap68040/rtl
+CPU=../rtl/ap68040_p
 ROM=../reference/previous/src/Rev_2.5_v66.BIN
 WORK=build
 mkdir -p "$WORK"
 
-VFLAGS="--binary --timing -j 4 -O3 -Wno-fatal -Wno-USEBEFOREDECL"
+VFLAGS="--binary --timing -j 4 -O3 -Wno-fatal -Wno-USEBEFOREDECL -Wno-PROCASSINIT"
 DIAG_FLAGS=""
 if [ "${EXCEPTION_DIAG:-0}" = 1 ]; then
 	DIAG_FLAGS="-DNEXT_EXCEPTION_DIAG=1"
 	VFLAGS="$VFLAGS $DIAG_FLAGS"
 fi
 
-CPUSRC="$CPU/ap040_tg68k_compat.v $CPU/ap040_core.v $CPU/ap040_bus16_adapter.v $CPU/ap040_bus32_adapter.v \
-        $CPU/ap040_bus_timeout.v $CPU/ap040_regfile.v $CPU/ap040_alu.v \
-        $CPU/ap040_muldiv.v $CPU/ap040_mmu.v $CPU/ap040_cache.v $CPU/ap040_fpu.v \
-        $CPU/ap040_walker_cdc.v"
+CPUINC="-I$CPU -I$CPU/fpu -I$CPU/gen"
+CPUSRC="$CPU/ap68040_pkg.sv $CPU/gen/ap68040_upkg.sv \
+        $CPU/ap68040_alu.sv $CPU/ap68040_alu_slow.sv $CPU/ap68040_muldiv.sv \
+        $CPU/ap68040_biu.sv $CPU/ap68040_ram.sv $CPU/ap68040_atc.sv \
+        $CPU/ap68040_dmu.sv $CPU/ap68040_predec.sv $CPU/ap68040_fetch.sv \
+        $CPU/ap68040_decode.sv $CPU/ap68040_useq.sv $CPU/fpu/ap040_fpu.v \
+        $CPU/ap68040_fpif.sv $CPU/ap68040_backend.sv $CPU/ap68040_snoop.sv \
+        $CPU/ap68040.sv \
+        $RTL/wombat_store_buffer.sv $RTL/wombat_bus32.sv $RTL/next_ap68040.sv"
 
 NEXTSRC="$RTL/next_system.sv $RTL/next_scr.sv $RTL/next_intc.sv \
          $RTL/next_timer.sv $RTL/next_video.sv $RTL/next_vram.sv \
@@ -104,9 +109,9 @@ vbuild tb_next_m2m_dma   tb_next_m2m_dma.sv $RTL/next_m2m_dma.sv
 vbuild tb_next_kbd       tb_next_kbd.sv $RTL/next_kms_snd.sv
 vbuild tb_next_hardclock tb_next_hardclock.sv $RTL/next_timer.sv $RTL/next_intc.sv $RTL/next_dma_stub.sv
 vbuild tb_next_video     tb_next_video.sv $RTL/next_video.sv $RTL/next_vram.sv $RTL/dpram.v
-vbuild tb_next_boot      -I"$CPU" tb_next_boot.sv $NEXTSRC $CPUSRC $HOSTSRC $HOSTINC
-vbuild tb_next_recording -I"$CPU" tb_next_recording.sv $NEXTSRC $CPUSRC
-vbuild tb_next_dbcc28    --top-module tb_next_recording -DNEXT_TB_CLK_HZ=28000000 -I"$CPU" tb_next_recording.sv $NEXTSRC $CPUSRC
+vbuild tb_next_boot      $CPUINC tb_next_boot.sv $NEXTSRC $CPUSRC $HOSTSRC $HOSTINC
+vbuild tb_next_recording $CPUINC tb_next_recording.sv $NEXTSRC $CPUSRC
+vbuild tb_next_dbcc28    --top-module tb_next_recording -DNEXT_TB_CLK_HZ=28000000 $CPUINC tb_next_recording.sv $NEXTSRC $CPUSRC
 
 # The emu top is only ever compiled by Quartus, so a duplicate
 # declaration or a mistyped port there costs a forty minute build to
@@ -125,8 +130,8 @@ if ! grep -q "\.sd_buff_addr(sd_buff_addr\[12:0\])" ../NeXT.sv; then
 fi
 fail=0
 [ -f ../build_id.v ] || printf '`define BUILD_DATE "261213"\n' > ../build_id.v
-verilator --lint-only -Wno-fatal -Wno-USEBEFOREDECL $DIAG_FLAGS \
-	-I.. -I../sys --top-module emu ../NeXT.sv $NEXTSRC \
+verilator --lint-only -Wno-fatal -Wno-USEBEFOREDECL -Wno-PROCASSINIT $DIAG_FLAGS \
+	-I.. -I../sys $CPUINC --top-module emu ../NeXT.sv $NEXTSRC $CPUSRC ../rtl/pll_vid.v \
 	> "$WORK/vl_emu_lint.log" 2>&1 || true
 if grep -E "^%Error" "$WORK/vl_emu_lint.log" \
      | grep -vE "MODMISSING|Exiting due to" | grep -q .; then

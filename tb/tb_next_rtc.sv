@@ -53,6 +53,7 @@ reg         saw_nv_dirty = 0;
 always @(posedge clk) if (nv_dirty) saw_nv_dirty <= 1'b1;
 
 reg [32:0] ts_host_r = 33'd0;
+reg  [1:0] ram_cfg   = 2'd3;
 
 // CLK_HZ of 1000 puts a clock second within reach of a simulation
 next_scr #(.CLK_HZ(1000)) dut
@@ -61,7 +62,7 @@ next_scr #(.CLK_HZ(1000)) dut
 	.sel(sel), .reg_id(reg_id), .addr1(addr1), .we(we), .be(be),
 	.wdata(wdata), .rdata(rdata),
 	.scr1(32'h00012052),
-	.boot_sel(boot_sel), .verbose_boot(verbose_boot), .floppy_mounted(floppy_mounted),
+	.boot_sel(boot_sel), .verbose_boot(verbose_boot), .ram_cfg(ram_cfg), .floppy_mounted(floppy_mounted),
 	.sd_lower_mounted(sd_lower_mounted),
 	.ts_host(ts_host_r),
 	.timer_ipl7(), .led(), .rom_overlay(),
@@ -721,6 +722,19 @@ initial begin
 		read_clock;
 		check(r_hour == 8'h92 && r_mday == 8'h11 && r_wday == 8'h04,
 		      "RTC 12-hr midnight rollover: 11:59:59 PM (0xB1) -> 12:00:00 AM (0x92)");
+
+		// SIMM RAM size configuration (64MB=0xFB6D, 32MB=0x302D, 16MB=0x1005)
+		nv_loaded = 1'b0;
+		ram_cfg   = 2'd0; user_reset;
+		read_nvram_byte(5'd10, b0); read_nvram_byte(5'd11, b1);
+		check({b0, b1} == 16'hFB6D, "ram_cfg=0 (64MB) writes ni_simm = 0xFB6D");
+		ram_cfg   = 2'd1; user_reset;
+		read_nvram_byte(5'd10, b0); read_nvram_byte(5'd11, b1);
+		check({b0, b1} == 16'h302D, "ram_cfg=1 (32MB) writes ni_simm = 0x302D");
+		ram_cfg   = 2'd2; user_reset;
+		read_nvram_byte(5'd10, b0); read_nvram_byte(5'd11, b1);
+		check({b0, b1} == 16'h1005, "ram_cfg=2 (16MB) writes ni_simm = 0x1005");
+		ram_cfg   = 2'd3;
 
 		// Live guest NVRAM write while nv_active=1 (background SD save) must NOT drop!
 		nv_active = 1'b1;

@@ -1,5 +1,9 @@
-set_global_assignment -name QIP_FILE rtl/ap68040/rtl/ap040.qip
+set_global_assignment -name QIP_FILE rtl/ap68040_p/ap68040.qip
+set_global_assignment -name VERILOG_FILE rtl/pll_vid.v
 set_global_assignment -name VERILOG_FILE rtl/next/dpram.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/next/wombat_store_buffer.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/next/wombat_bus32.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/next/next_ap68040.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/next/next_system.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/next/next_scr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/next/next_intc.sv
@@ -59,6 +63,7 @@ if {![info exists ::env(NEXT_FIT_QUADRA)] || $::env(NEXT_FIT_QUADRA) ne "0"} {
 	set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION OFF
 	set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
 	set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu"
+	set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|next_system:system|next_ap68040:cpu|ap68040:cpu"
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_dsp56001:dsp"
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_scsi:scsi"
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_mo:mo"
