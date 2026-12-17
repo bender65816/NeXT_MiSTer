@@ -32,7 +32,8 @@ module next_bmap
 	output reg    dsp_txdn_en,
 
 	// BMAP_DDIR (reg 0xC, 0x30) bit 30: BMAP_RESET warm reboot pulse
-	output reg    soft_reset
+	output reg    soft_reset,
+	output        busy
 );
 
 // Store the 16 x 32-bit (32 x 16-bit) BMAP register image in a single
@@ -40,10 +41,12 @@ module next_bmap
 // next_system, freeing 2 dedicated MLAB LABs and 87 valid/bypass FFs).
 (* ramstyle = "M10K, no_rw_check" *) reg [1:0][7:0] bmap_ram [0:31];
 reg [15:0] bmap_q;
-reg        clr_act;
-reg  [4:0] clr_idx;
+reg        clr_act = 1'b1;
+reg  [4:0] clr_idx = 5'd0;
+reg        rst_d   = 1'b0;
 reg        ddir_30;
 reg        drw_30;
+assign busy = clr_act;
 
 integer mi;
 initial begin
@@ -70,35 +73,37 @@ always @(posedge clk) begin
 	end
 	bmap_q <= bmap_ram[ram_a];
 
+	rst_d <= reset;
+	if (reset && !rst_d) begin
+		clr_act <= 1'b1;
+		clr_idx <= 5'd0;
+	end
+	else if (clr_act) begin
+		if (clr_idx == 5'd31) clr_act <= 1'b0;
+		clr_idx <= clr_idx + 5'd1;
+	end
+
 	if (reset) begin
-		clr_act     <= 1'b1;
-		clr_idx     <= 5'd0;
 		tpe_select  <= 1'b0;
 		dsp_hreq_en <= 1'b0;
 		dsp_txdn_en <= 1'b0;
 		ddir_30     <= 1'b0;
 		drw_30      <= 1'b0;
 	end
-	else begin
-		if (clr_act) begin
-			if (clr_idx == 5'd31) clr_act <= 1'b0;
-			clr_idx <= clr_idx + 5'd1;
+	else if (!clr_act && sel && we && be[1]) begin
+		if (hidx == 5'h06) begin
+			dsp_hreq_en <= wdata[13];
+			dsp_txdn_en <= wdata[12];
 		end
-		else if (sel & we & be[1]) begin
-			if (hidx == 5'h06) begin
-				dsp_hreq_en <= wdata[13];
-				dsp_txdn_en <= wdata[12];
-			end
-			if (hidx == 5'h18) begin
-				ddir_30 <= wdata[14];
-				if (wdata[14] && !drw_30) soft_reset <= 1'b1;
-			end
-			if (hidx == 5'h1A) begin
-				drw_30 <= wdata[14];
-				if (ddir_30 && drw_30 && !wdata[14]) soft_reset <= 1'b1;
-				if ((wdata[15:8] & 8'h90) == 8'h90)      tpe_select <= 1'b1;
-				else if ((wdata[15:8] & 8'h90) == 8'h00) tpe_select <= 1'b0;
-			end
+		if (hidx == 5'h18) begin
+			ddir_30 <= wdata[14];
+			if (wdata[14] && !drw_30) soft_reset <= 1'b1;
+		end
+		if (hidx == 5'h1A) begin
+			drw_30 <= wdata[14];
+			if (ddir_30 && drw_30 && !wdata[14]) soft_reset <= 1'b1;
+			if ((wdata[15:8] & 8'h90) == 8'h90)      tpe_select <= 1'b1;
+			else if ((wdata[15:8] & 8'h90) == 8'h00) tpe_select <= 1'b0;
 		end
 	end
 end

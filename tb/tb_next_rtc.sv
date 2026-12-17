@@ -52,6 +52,8 @@ wire        nv_dirty;
 reg         saw_nv_dirty = 0;
 always @(posedge clk) if (nv_dirty) saw_nv_dirty <= 1'b1;
 
+reg [32:0] ts_host_r = 33'd0;
+
 // CLK_HZ of 1000 puts a clock second within reach of a simulation
 next_scr #(.CLK_HZ(1000)) dut
 (
@@ -61,7 +63,7 @@ next_scr #(.CLK_HZ(1000)) dut
 	.scr1(32'h00012052),
 	.boot_sel(boot_sel), .verbose_boot(verbose_boot), .floppy_mounted(floppy_mounted),
 	.sd_lower_mounted(sd_lower_mounted),
-	.ts_host(33'd0),
+	.ts_host(ts_host_r),
 	.timer_ipl7(), .led(), .rom_overlay(),
 	.softint1(), .softint2(),
 	.scr2_0_out(), .scr2_3_out(), .rtc_powerdown(),
@@ -719,6 +721,23 @@ initial begin
 		read_clock;
 		check(r_hour == 8'h92 && r_mday == 8'h11 && r_wday == 8'h04,
 		      "RTC 12-hr midnight rollover: 11:59:59 PM (0xB1) -> 12:00:00 AM (0x92)");
+
+		// Live guest NVRAM write while nv_active=1 (background SD save) must NOT drop!
+		nv_active = 1'b1;
+		saw_nv_dirty = 1'b0;
+		write_nvram_byte(5'd4, 8'hE7);
+		read_nvram_byte(5'd4, wb);
+		nv_active = 1'b0;
+		check(wb == 8'hE7 && saw_nv_dirty,
+		      "live guest NVRAM write/read succeeds unimpeded during background nv_active=1 save");
+
+		// Host TIMESTAMP in 2026 (1797465600 = 2026-12-17 00:00:00 UTC) seeds MC68HC68T1
+		// hex-decade year 0xC6 (12*10 + 6 = 126 -> 2026, matching Previous toBCDyr)
+		ts_host_r <= {1'b1, 32'd1797465600};
+		repeat (25000) @(posedge clk);
+		read_clock;
+		check(r_year == 8'hC6 && r_month == 8'h12 && r_mday == 8'h17,
+		      "2026 host TIMESTAMP seeds MC68HC68T1 hex-decade year 0xC6 (2026-12-17)");
 	end
 
 	if (errors == 0) $display("ALL PASS");

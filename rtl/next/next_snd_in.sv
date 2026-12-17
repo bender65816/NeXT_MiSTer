@@ -171,7 +171,7 @@ always @(posedge clk) begin
 					if (next_p4 == limit_ptr) complete_segment;
 				end
 			end
-		end else if (!m_req && csr[0] && !csr_reset) begin
+		end else if (!m_req && csr[0] && !csr_reset && !(sel_ptr && we && !addr[1])) begin
 			if (bad_window) bus_exception;
 			else if (ptr_eq_lim) complete_segment;
 		end

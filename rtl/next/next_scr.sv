@@ -311,7 +311,7 @@ reg ck_blank = 1'b0;
 
 wire       rtc_nvram_we = !reset && !(scr2_we && addr1 && be[1] && !w_scr2_2[0]) &&
                           rtc_step && (next_phase == 5'd16) && rtc_is_write && !rtc_is_clock;
-wire       ck_active    = ck_run && !(boot_init || config_reset) && !nv_active;
+wire       ck_active    = ck_run && !(boot_init || config_reset) && !nv_we;
 wire       ck_is_ovw    = (ck_blank && (ck_idx < 6'd18)) ||
                           (!force_4b && !nv_loaded && (ck_idx == 6'd14)) ||
                           ((ck_idx >= 6'd18) && (ck_idx < 6'd30));
@@ -325,27 +325,30 @@ wire [7:0] ck_ovw_byte  = (ck_idx == 6'd0)  ? 8'h94 :
                           (ck_idx <  6'd18) ? 8'h00 :
                                               boot_byte(ck_idx[4:0], ck_bootdev, ck_cdu);
 wire [7:0] ck_acc_byte  = ck_prev_ovw ? ck_prev_byte : nvram_q;
-wire [4:0] nvram_addr   = nv_active ? nv_addr :
+wire [4:0] nvram_addr   = nv_we     ? nv_addr :
                           ck_active ? ((ck_idx == 6'd31) ? 5'd30 :
                                        (ck_idx == 6'd32) ? 5'd31 : ck_idx[4:0])
                                     : rtc_addr[4:0];
-wire       nvram_we     = nv_active ? nv_we :
+wire       nvram_we     = nv_we     ? 1'b1 :
                           ck_active ? (((ck_idx < 6'd30) && ck_is_ovw) ||
                                        (ck_idx == 6'd31) || (ck_idx == 6'd32))
                                     : rtc_nvram_we;
-wire [7:0] nvram_wdata  = nv_active ? nv_wdata :
+wire [7:0] nvram_wdata  = nv_we     ? nv_wdata :
                           ck_active ? ((ck_idx == 6'd31) ? ck_out[15:8] :
                                        (ck_idx == 6'd32) ? ck_out[7:0]  : ck_ovw_byte)
                                     : rtc_wr_byte;
 
+reg [7:0] nv_rdata_r;
 always @(posedge clk) begin
 	if (nvram_we) nvram[nvram_addr] <= nvram_wdata;
-	nvram_q <= nvram[nvram_addr];
+	nvram_q    <= nvram[nvram_addr];
+	nv_rdata_r <= nvram[nv_addr];
 end
-assign nv_rdata = nvram_q;
+assign nv_rdata = nv_rdata_r;
 
 reg rtc_seeded = 1'b0;
 reg ts_flag = 1'b0;
+reg sec_pend = 1'b0;
 // epoch -> calendar, one subtraction per clock (about 21,000 clocks for
 // 2026, well inside the ROM's first RTC access): days and the weekday,
 // then hours, minutes, seconds, then years from 1970, months and mday,
@@ -428,7 +431,7 @@ always @(posedge clk) begin
 		ck_sum        <= 20'd0;
 		ck_prev_valid <= 1'b0;
 	end
-	else if (ck_run && !nv_active) begin
+	else if (ck_run && !nv_we) begin
 		if (ck_prev_valid)
 			ck_sum <= ck_sum + (ck_prev_odd ? {12'd0, ck_acc_byte} : {4'd0, ck_acc_byte, 8'd0});
 		if (ck_idx < 6'd30) begin
@@ -452,6 +455,9 @@ always @(posedge clk) begin
 				nv_blank_init <= 1'b0;
 				nv_dirty      <= 1'b1;
 			end
+			else if (nv_loaded) begin
+				nv_dirty      <= 1'b1;
+			end
 		end
 	end
 
@@ -462,7 +468,9 @@ always @(posedge clk) begin
 	// there, which is POST error 91.
 	if (clkctrl[7])
 		sec_presc <= sec_tick ? 1'd0 : sec_presc + 1'd1;
-	if (sec_tick) begin
+	if (sec_tick && scr2_2[0]) sec_pend <= 1'b1;
+	if ((sec_tick || sec_pend) && !scr2_2[0]) begin
+		sec_pend <= 1'b0;
 		if (t_sec == 8'h59) begin
 			t_sec <= 8'h00;
 			if (t_min == 8'h59) begin
@@ -474,7 +482,7 @@ always @(posedge clk) begin
 						t_mday <= 8'h01;
 						if (t_month == 8'h12) begin
 							t_month <= 8'h01;
-							t_year  <= (t_year == 8'h99) ? 8'h00 : bcd_inc(t_year);
+							t_year  <= (t_year == 8'h99 || t_year == 8'hF9) ? 8'h00 : bcd_inc(t_year);
 						end
 						else t_month <= bcd_inc(t_month);
 					end
@@ -493,10 +501,11 @@ always @(posedge clk) begin
 		else t_sec <= bcd_inc(t_sec);
 	end
 
-	// seed the clock from the host once (the first hps_io update)
+	// seed the clock from the host once (the first hps_io update), using
+	// Previous rtcnvram.c toBCDyr hex-decade encoding (0xA0..0xD7 for 2000..2037)
 	ts_flag <= ts_host[32];
 	if (!rtc_seeded && cv_st == CV_IDLE && (ts_flag != ts_host[32])) begin
-		cv_secs <= ts_host[31:0];
+		cv_secs <= (ts_host[31:0] > 32'd2145916799) ? 32'd2145916799 : ts_host[31:0];
 		cv_days <= 0; cv_wday <= 3'd4;   // 1970-01-01 was a Thursday
 		cv_year <= 0;
 		cv_sec_bcd <= 8'h00; cv_min_bcd <= 8'h00; cv_hour_bcd <= 8'h00;
@@ -516,7 +525,7 @@ always @(posedge clk) begin
 		           else cv_st <= CV_YEARS;
 		CV_YEARS:  if (cv_day_ge) begin
 				cv_days <= cv_day_sub[15:0]; cv_year <= cv_year + 1'd1;
-				cv_yy_bcd <= (cv_yy_bcd == 8'h99) ? 8'h00 : cv_bcd_next;
+				cv_yy_bcd <= cv_bcd_next;
 			end else cv_st <= CV_MONTHS;
 		CV_MONTHS: if (cv_day_ge) begin cv_days <= cv_day_sub[15:0]; cv_mon_bcd <= cv_bcd_next; end
 		           else cv_st <= CV_MDAY;
@@ -591,6 +600,8 @@ always @(posedge clk) begin
 				if (next_phase == 5'd16) begin
 					if (rtc_is_write) begin
 						if (rtc_is_clock) begin
+							if (rtc_addr[6:0] >= 7'h20 && rtc_addr[6:0] <= 7'h26)
+								sec_pend <= 1'b0;
 							case (rtc_addr[6:0])
 								7'h20: t_sec  <= rtc_wr_byte;
 								7'h21: t_min  <= rtc_wr_byte;
@@ -604,7 +615,7 @@ always @(posedge clk) begin
 								default: ;
 							endcase
 						end
-						else if (!nv_active) nv_dirty <= 1'b1;
+						else nv_dirty <= 1'b1;
 					end
 					// address auto-increment with the wrap rules from
 					// oldrtc_interface_io()

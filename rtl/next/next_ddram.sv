@@ -80,6 +80,7 @@ reg         beat;       // beats landed so far (0 or 1)
 reg   [1:0] want;       // the word the requester asked for
 reg  [21:0] want_tag;
 reg         acked;      // its word has been acknowledged already
+reg         orphan;     // ram_req dropped mid-transaction (warm sys_reset): drain & discard
 
 wire [31:0] w_lo = bswap(DDRAM_DOUT[31:0]);    // even word of the beat
 wire [31:0] w_hi = bswap(DDRAM_DOUT[63:32]);   // odd word
@@ -93,13 +94,17 @@ always @(posedge clk) begin
 		busy       <= 0;
 		beat       <= 0;
 		acked      <= 0;
+		orphan     <= 0;
 		line_valid <= 0;
 	end
 	else begin
+		if (!ram_req && ((busy && !acked) || DDRAM_WE)) orphan <= 1;
+
 		if (!DDRAM_BUSY) begin
 			if (DDRAM_WE) begin
 				DDRAM_WE <= 0;
-				ram_ack  <= 1;      // write is done once accepted
+				if (orphan || !ram_req) orphan <= 0;
+				else                    ram_ack <= 1; // write is done once accepted
 			end
 			if (DDRAM_RD) DDRAM_RD <= 0;
 		end
@@ -108,7 +113,7 @@ always @(posedge clk) begin
 		if (busy && DDRAM_DOUT_READY) begin
 			if (!beat) begin
 				line[127:64] <= {w_lo, w_hi};
-				if (!want[1] && !acked) begin
+				if (!want[1] && !acked && !orphan && ram_req) begin
 					ram_dout <= want[0] ? w_hi : w_lo;
 					ram_ack  <= 1;
 					acked    <= 1;
@@ -117,20 +122,23 @@ always @(posedge clk) begin
 			end
 			else begin
 				line[63:0] <= {w_lo, w_hi};
-				if (want[1] && !acked) begin
+				if (want[1] && !acked && !orphan && ram_req) begin
 					ram_dout <= want[0] ? w_hi : w_lo;
 					ram_ack  <= 1;
 				end
-				line_tag   <= want_tag;
-				line_valid <= 1;
+				if (!orphan) begin
+					line_tag   <= want_tag;
+					line_valid <= 1;
+				end
 				busy       <= 0;
 				beat       <= 0;
 				acked      <= 0;
+				orphan     <= 0;
 			end
 		end
 
 		if (!ram_req) ram_ack <= 0;
-		else if (!ram_ack && !busy && !DDRAM_RD && !DDRAM_WE) begin
+		else if (!ram_ack && !busy && !DDRAM_RD && !DDRAM_WE && !orphan) begin
 			if (ram_we) begin
 				DDRAM_ADDR     <= {5'b00110, 1'b0, ram_addr[23:1]};
 				DDRAM_BURSTCNT <= 8'd1;
