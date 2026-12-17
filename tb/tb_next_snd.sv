@@ -225,6 +225,21 @@ initial begin
 		repeat (4) @(posedge clk);
 		check(!dut.sndout_active, "KMS_ENABLE 1->0 transition resets KMS sound output");
 
+		// Fresh SIO_ENABLE (0x0F) while !sndout_active must flush residual afifo
+		// samples even when st_cmd was set to 0xC6 (st_cmd[3]==0) by a KMS/mouse IRQ.
+		kms_wr8(4'h2, 8'h02); // KMS_ENABLE = 1
+		kms_cmd(8'h0F, 32'h0); // enable sound out
+		repeat (4) kms_cmd(8'hC7, 32'h1111_2222);
+		kms_cmd(8'h07, 32'h0); // ordinary stop leaves queued samples in afifo
+		repeat (2) @(posedge clk);
+		check(dut.af_cnt != 0, "ordinary sound-out stop preserves buffered afifo frames");
+		kms_cmd(8'hC5, 32'h0000_0000); // triggers kms_interrupt -> st_cmd <= 0xC6
+		repeat (2) @(posedge clk);
+		check(dut.st_cmd == 8'hC6, "KMS response sets st_cmd readback to 0xC6");
+		kms_cmd(8'h0F, 32'h0); // fresh start must inspect cmd_reg[3], not st_cmd[3]
+		repeat (2) @(posedge clk);
+		check(dut.af_cnt == 0, "fresh sound-out start flushes afifo when st_cmd is 0xC6");
+
 		if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);
 	$finish;

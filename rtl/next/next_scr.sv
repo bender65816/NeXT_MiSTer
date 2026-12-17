@@ -66,14 +66,13 @@ module next_scr #(
 	// sees the real date without any NVRAM persistence; after that the
 	// clock free-runs and the guest may set it.  Tie to 0 for no seed.
 	// NeXTSTEP reads the chip as UTC (a 12:00 seed prints as 05:00 PDT)
-	// and wants the year as two plain BCD digits (0x24 = 2024; it
-	// accepts 0xC4 too), which is why the calendar is derived here from
-	// the epoch rather than taken from hps_io's local-time RTC bus.  The
-	// kernel also only trusts an RTC within a window of the root
-	// filesystem's last-write time (two days accepted, one year rejected,
-	// measured 2026-09-24), so a fresh image takes the date once from the
-	// guest (Preferences or `date`); from the next boot on the seed is
-	// accepted.
+	// and encodes MC68HC68T1 years as (year - 1900) in hex-decade BCD via
+	// _byte_to_bcd / _bcd_to_byte (0xC6 = 12*10 + 6 = 126 -> 2026; plain
+	// 0x26 decodes to 26 < 70, which ymdhms_to_sec clamps back to 1970).
+	// Mach _inittodr only trusts an RTC within 90 days (7,776,000 s) of
+	// the root UFS superblock fs_time, so an older image takes the date
+	// once from the guest (Preferences or `date`); from the next boot on
+	// the seed is accepted silently.
 	input  [32:0] ts_host,
 
 	output        timer_ipl7,    // SCR2 byte 2 bit 7
