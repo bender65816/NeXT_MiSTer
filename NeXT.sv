@@ -62,12 +62,12 @@ localparam CONF_STR = {
 	// re-mounts it at core start, so the ROM auto-boots from the disk.
 	// The removable media (CD-ROM, floppy, MO) stay plain S slots.
 	"F1,BINROM,Boot ROM;",
-	"SC0,VHDIMG,SCSI Disk 0;",
-	"SC1,VHDIMG,SCSI Disk 1;",
-	"SC2,VHDIMG,SCSI Disk 2;",
-	"S3,ISOCUEBINCHD,CD-ROM;",
-	"S4,IMGIMAFLPVFDFD ,Floppy;",
-	"S5,IMGMO OD ,Magneto-optical;",
+	"SC0,HDAVHDIMG,SCSI Disk 0;",
+	"SC1,HDAVHDIMG,SCSI Disk 1;",
+	"SC2,HDAVHDIMG,SCSI Disk 2;",
+	"SC3,ISOCUEBINCHD,CD-ROM;",
+	"SC4,IMGIMAFLPVFDFD ,Floppy;",
+	"SC5,IMGMO OD ,Magneto-optical;",
 	"SC6,NVRRAM,NVRAM;",
 	"-;",
 	"O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",

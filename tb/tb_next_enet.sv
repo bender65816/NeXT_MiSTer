@@ -355,9 +355,27 @@ initial begin
 		wr32(15'h0110, 32'h00010000);
 		repeat (8000) @(posedge clk);
 		ok = 1;
-		for (i = 20; i < 64; i = i + 1)
+		for (i = 20; i < 60; i = i + 1)
 			if (ram_byte(RX_BASE + i) != 8'h00) ok = 0;
-		check(ok, "20B runt loopback zero-pads bytes 20..63 without leaking stale pkt[]");
+		check(ok, "20B runt loopback zero-pads bytes 20..59 without leaking stale pkt[]");
+		begin : fcs_chk
+			reg [31:0] crc, fcs;
+			integer bi, bj;
+			reg [7:0] fb;
+			crc = 32'hFFFF_FFFF;
+			for (bi = 0; bi < 60; bi = bi + 1) begin
+				fb = ram_byte(RX_BASE + bi);
+				crc = crc ^ {24'd0, fb};
+				for (bj = 0; bj < 8; bj = bj + 1)
+					crc = crc[0] ? ((crc >> 1) ^ 32'hEDB8_8320) : (crc >> 1);
+			end
+			fcs = ~crc;
+			check(ram_byte(RX_BASE + 60) == fcs[7:0]   &&
+			      ram_byte(RX_BASE + 61) == fcs[15:8]  &&
+			      ram_byte(RX_BASE + 62) == fcs[23:16] &&
+			      ram_byte(RX_BASE + 63) == fcs[31:24],
+			      "20B runt loopback appends exact 4-byte IEEE 802.3 CRC-32 FCS at bytes 60..63");
+		end
 		rd32(15'h4100, l);
 		check(l == TX_BASE, "EN_TX saved_next (0x4100) records packet start");
 		rd32(15'h4140, l);
@@ -462,6 +480,25 @@ initial begin
 		check(l == RX_BASE + 32'h800, "late SETSUPDATE|CLRCOMPLETE loads rx_next from rx_start");
 		tpe_select = 1'b0;
 		cable_connected = 1'b0;
+
+		// Immediate TX/RX DMA start: a 20B runt loopback (35 TX reads + 64 RX writes)
+		// must complete in well under one 500-cycle (500 us @ 1 MHz) tick!
+		wr8(15'h6000, 8'h0f); wr8(15'h6002, 8'h8f);
+		wr32(15'h0150, 32'h00380000);
+		wr32(15'h4350, RX_BASE);
+		wr32(15'h4154, RX_BASE + 32'd128);
+		wr32(15'h0150, 32'h00050000);
+		wr32(15'h0110, 32'h00380000);
+		wr32(15'h4310, TX_BASE);
+		wr32(15'h4114, (TX_BASE + 32'd20 + 32'd15) | 32'h80000000);
+		wr32(15'h0110, 32'h00010000);
+		i = 0;
+		while (!int_en_rx_dma && i < 480) begin
+			@(posedge clk);
+			i = i + 1;
+		end
+		check(int_en_rx_dma && i < 450,
+		      "immediate TX/RX DMA starts without waiting for the 500 us tick");
 
 		if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);

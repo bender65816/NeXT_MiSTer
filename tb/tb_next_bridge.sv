@@ -425,6 +425,31 @@ initial begin
 	repeat (8000) @(posedge clk);
 	check(ddr[MB_TXWPTR/8] == 64'd1, "bridge recovers cleanly from mid-fetch EN_RESET");
 
+	// S_RX_HDR !brx_ready deferral + 50 us RX polling:
+	// Stop the MAC (EN_RESET=1 -> !brx_ready), publish a 60B broadcast frame in
+	// RX slot 0, and verify RX_RPTR stays 0 (frame NOT consumed or deadlocked in
+	// S_RX_HDR) while !brx_ready, then once EN_RESET clears and EN_RX DMA is armed,
+	// the 50 us poll (< 250 cycles @ 1 MHz) delivers the frame and advances RX_RPTR!
+	wr8(15'h6004, 8'h02);        // external wire (DIS_LOOP=1)
+	wr8(15'h6006, 8'h80);        // EN_RESET=1 -> en_stopped=1 -> brx_ready=0
+	for (i = 0; i < 6; i = i + 1) ddr_set_byte(MB_RXSLOT + 8 + i, 8'hFF);
+	for (i = 6; i < 60; i = i + 1) ddr_set_byte(MB_RXSLOT + 8 + i, 8'h30 + i[7:0]);
+	ddr[MB_RXSLOT/8] = {53'd0, 11'd60};
+	ddr[MB_RXWPTR/8] = 64'd1;
+	repeat (200) @(posedge clk); // > 3 x 50 us polls while !brx_ready
+	check(ddr[MB_RXRPTR/8] == 64'd0,
+	      "S_RX_HDR defers RX_RPTR advancement while !brx_ready instead of stalling or dropping");
+	wr8(15'h6006, 8'h00);        // release EN_RESET -> brx_ready=1
+	wr8(15'h6002, 8'h8f);
+	wr32(15'h0150, 32'h00380000);
+	wr32(15'h4350, RX_BASE + 32'h1400);
+	wr32(15'h4154, RX_BASE + 32'h1400 + 32'd128);
+	wr32(15'h0150, 32'h00050000);
+	repeat (350) @(posedge clk); // 50 us poll + 60B stream + 64B DMA (< 350 us, would fail at old 500 us poll!)
+	rd8(15'h6002, v);
+	check(ddr[MB_RXRPTR/8] == 64'd1 && v[7],
+	      "50 us RX polling delivers deferred RX frame promptly once brx_ready asserts");
+
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);
 	$finish;

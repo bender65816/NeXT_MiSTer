@@ -91,6 +91,10 @@ integer seize = 0;
 always @(posedge clk)
 	if (!reset && scsi_busy && dut.flp_active) seize = seize + 1;
 
+integer cd_rst_count = 0;
+wire    cd_rst_stb_w;
+always @(posedge clk) if (!reset && cd_rst_stb_w) cd_rst_count <= cd_rst_count + 1;
+
 next_scsi #(.CLK_HZ(1000000), .CD_UNITS(6'b001000)) dut   // target 3 is a CD-ROM
 (
 	.clk(clk), .reset(reset),
@@ -107,7 +111,7 @@ next_scsi #(.CLK_HZ(1000000), .CD_UNITS(6'b001000)) dut   // target 3 is a CD-RO
 	.flp_select(flp_select), .flp_req(flp_req), .flp_wr(flp_wr),
 	.flp_len(flp_len), .flp_addr(flp_addr), .flp_bwe(flp_bwe),
 	.flp_bwdata(flp_bwdata), .flp_bq(flp_bq), .flp_done(flp_done),
-	.sd_busy(), .cd_fwd_stb(), .cd_rst_stb()
+	.sd_busy(), .cd_fwd_stb(), .cd_rst_stb(cd_rst_stb_w)
 );
 
 //----------------------------------------------------------------------------
@@ -488,6 +492,20 @@ task select_atn10_target;
 		esp_wr8(6'h02, c3); esp_wr8(6'h02, c4); esp_wr8(6'h02, c5);
 		esp_wr8(6'h02, c6); esp_wr8(6'h02, c7); esp_wr8(6'h02, c8);
 		esp_wr8(6'h02, c9);
+		esp_wr8(6'h04, {5'd0, target});
+		esp_wr8(6'h03, 8'h42);
+	end
+endtask
+
+task select_atn12_target;
+	input [2:0] target;
+	input [7:0] c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11;
+	begin
+		esp_wr8(6'h02, 8'h80);
+		esp_wr8(6'h02, c0); esp_wr8(6'h02, c1);  esp_wr8(6'h02, c2);
+		esp_wr8(6'h02, c3); esp_wr8(6'h02, c4);  esp_wr8(6'h02, c5);
+		esp_wr8(6'h02, c6); esp_wr8(6'h02, c7);  esp_wr8(6'h02, c8);
+		esp_wr8(6'h02, c9); esp_wr8(6'h02, c10); esp_wr8(6'h02, c11);
 		esp_wr8(6'h04, {5'd0, target});
 		esp_wr8(6'h03, 8'h42);
 	end
@@ -2109,12 +2127,35 @@ initial begin
 	      "rejected SCSI DMA access completes with BUSEXC and cannot advance");
 
 	//------------------------------------------------------------
-	// CD-ROM target (target 3): reports the CD-ROM device type (0x05) so the
-	// install-media scan finds it, but is read as a 512-byte-block device
-	// like a disk (the NeXT boot/installer reads SCSI targets in 512-byte
-	// blocks; a CD ISO reads back correctly that way).  cd[] is
-	// CD_SECTORS*2048 bytes = 16 host blocks.
+	// CD-ROM target (target 3): always present on the bus even BEFORE any
+	// image has been mounted at boot, answering INQUIRY (0x05) and reporting
+	// NOT READY / medium not present (0x02 / 0x3A) on TEST UNIT READY.
 	//------------------------------------------------------------
+	select_atn6_target(3'd3, 8'h12, 8'h00, 8'h00, 8'h00, 8'd36, 8'h00);
+	wait_irq; read_intr(intr);
+	check(intr != 8'h20, "unmounted cold-boot CD-ROM target 3 answers selection without timeout");
+	for (i = 0; i < 16; i = i + 1) ram[(BUF >> 2) + i] = 32'hDEADBEEF;
+	ti_dma_in(17'd36, BUF, BUF + 32'd64);
+	read_intr(intr);
+	flush_dma_in_words(1);
+	check(ram_byte(BUF) == 8'h05 && ram_byte(BUF + 1) == 8'h80,
+	      "unmounted cold-boot CD-ROM target 3 INQUIRY reports removable type 0x05");
+	finish_command(sts);
+
+	select_atn6_target(3'd3, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00);
+	wait_irq; read_intr(intr);
+	finish_command(sts);
+	check(sts == 8'h02, "unmounted cold-boot CD-ROM target 3 TEST UNIT READY returns CHECK CONDITION");
+
+	select_atn6_target(3'd3, 8'h03, 8'h00, 8'h00, 8'h00, 8'd22, 8'h00);
+	wait_irq; read_intr(intr);
+	ti_dma_in(17'd22, BUF, BUF + 32'd32);
+	read_intr(intr);
+	flush_dma_in_words(2);
+	check(ram_byte(BUF + 2) == 8'h02 && ram_byte(BUF + 12) == 8'h3A,
+	      "unmounted cold-boot CD-ROM target 3 REQUEST SENSE reports NOT READY / medium not present");
+	finish_command(sts);
+
 	img_size = CD_SECTORS * 2048;            // 8192 bytes = 16 host blocks
 	img_mounted_cd = 1; @(posedge clk); img_mounted_cd = 0;
 	repeat (4) @(posedge clk);
@@ -2924,6 +2965,85 @@ initial begin
 	for (i = 0; i < 512; i = i + 1)
 		if (disk3[9*512 + i] !== (i[7:0] ^ 8'hC3) || disk[9*512 + i] !== 8'h55) ok = 0;
 	check(ok && sts == 8'h00, "mounted target 2 (SC2) WRITE(6) updates disk3 without touching disk0");
+
+	//------------------------------------------------------------
+	// 9. Wave 5E: WRITE(12) (0xAA) & READ(12) (0xA8) with dual-bank M10K
+	//    ping-pong read-ahead cache, FORMAT UNIT (0x04) FmtData=1 IP=1,
+	//    and cd_rst_stb pulses on data READ to CD target 3 & ESPCTRL_RESET
+	//------------------------------------------------------------
+	for (i = 0; i < 1536; i = i + 1)
+		ram_put(BUF + i, (i[7:0] ^ 8'h6D) + i[10:8]);
+	select_atn12_target(3'd0, 8'hAA, 8'h00,
+	                    8'h00, 8'h00, 8'h00, 8'd10,   // LBA 10
+	                    8'h00, 8'h00, 8'h00, 8'd3,    // 3 sectors (1536 B)
+	                    8'h00, 8'h00);
+	wait_irq; read_intr(intr);
+	ini_wr32(BUF);
+	ptr_wr32(6'h14, BUF + 32'd1536);
+	csr_cmd(8'h11);
+	esp_wr8(6'h00, 8'h00);
+	esp_wr8(6'h01, 8'h06);
+	esp_wr8(6'h03, 8'h90);
+	wait_irq; read_intr(intr);
+	finish_command(sts);
+	check(sts == 8'h00, "WRITE(12) 3-sector write completes with GOOD status");
+
+	for (i = 0; i < 384; i = i + 1) ram[(BUF2 >> 2) + i] = 32'hDEADBEEF;
+	select_atn12_target(3'd0, 8'hA8, 8'h00,
+	                    8'h00, 8'h00, 8'h00, 8'd10,   // LBA 10
+	                    8'h00, 8'h00, 8'h00, 8'd3,    // 3 sectors (1536 B)
+	                    8'h00, 8'h00);
+	wait_irq; read_intr(intr);
+	ti_dma_in(17'd1536, BUF2, BUF2 + 32'd1536);
+	read_intr(intr);
+	finish_command(sts);
+	ok = 1;
+	for (i = 0; i < 1536; i = i + 1)
+		if (ram_byte(BUF2 + i) !== ((i[7:0] ^ 8'h6D) + i[10:8])) ok = 0;
+	check(ok && sts == 8'h00 && dut.cache_valid == 2'b11,
+	      "READ(12) 3-sector read exercises dual-bank ping-pong prefetch and returns exact bytes");
+	for (i = 0; i < 1536; i = i + 1) disk[10*512 + i] = pat(10 + (i / 512), i % 512);
+
+	// FORMAT UNIT (0x04) with FmtData=1 (cdb1[4]=1): 4B defect list header with IP=1 (byte1[3]=1, dl_len=8)
+	// + 4B initialization pattern modifier header (pat_len=4) + 12B payload = 20 bytes total
+	ram_put(BUF + 0, 8'h00); ram_put(BUF + 1, 8'h08); // IP=1!
+	ram_put(BUF + 2, 8'h00); ram_put(BUF + 3, 8'd8);  // defect list length = 8
+	ram_put(BUF + 4, 8'h01); ram_put(BUF + 5, 8'h00);
+	ram_put(BUF + 6, 8'h00); ram_put(BUF + 7, 8'd4);  // pattern length = 4
+	for (i = 8; i < 20; i = i + 1) ram_put(BUF + i, 8'hAA);
+	select_atn6_target(3'd0, 8'h04, 8'h10, 8'h00, 8'h00, 8'h00, 8'h00);
+	wait_irq; read_intr(intr);
+	ini_wr32(BUF);
+	ptr_wr32(6'h14, BUF + 32'd32);
+	csr_cmd(8'h11);
+	esp_wr8(6'h00, 8'd20);
+	esp_wr8(6'h01, 8'h00);
+	esp_wr8(6'h03, 8'h90);
+	wait_irq; read_intr(intr);
+	esp_rd8(6'h04, v);
+	check(v[2:0] == 3'd3 && dut.cache_valid == 2'b00,
+	      "FORMAT UNIT with FmtData=1 and IP=1 consumes 4B+4B+12B payload, invalidates cache, and enters PHASE_ST");
+	finish_command(sts);
+	check(sts == 8'h00, "FORMAT UNIT with IP=1 completes with GOOD status");
+
+	// cd_rst_stb pulses on data READ to CD target 3 (stopping active CD-DA) and on ESPCTRL_RESET
+	img_size = CD_SECTORS * 2048;
+	img_mounted_cd = 1; @(posedge clk); img_mounted_cd = 0;
+	repeat (4) @(posedge clk);
+	i = cd_rst_count;
+	select_atn10_target(3'd3, 8'h28, 8'h00, 8'h00, 8'h00, 8'h00, 8'h00,
+	                    8'h00, 8'h00, 8'h01, 8'h00);
+	wait_irq; read_intr(intr);
+	check(cd_rst_count == i + 1, "data READ(10) on CD target 3 pulses cd_rst_stb to stop CD-DA");
+	ti_dma_in(17'd512, BUF, BUF + 32'd512);
+	read_intr(intr);
+	finish_command(sts);
+
+	i = cd_rst_count;
+	esp_wr8(6'h20, 8'h02); // ESPCTRL_RESET -> hard_reset
+	repeat (4) @(posedge clk);
+	esp_wr8(6'h20, 8'h20);
+	check(cd_rst_count == i + 1, "ESPCTRL_RESET (hard_reset) pulses cd_rst_stb");
 
 	check(zero_cause == 0,
 	      "the ESP never raised an interrupt whose cause reads back as zero");
