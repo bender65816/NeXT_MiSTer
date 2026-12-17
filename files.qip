@@ -59,6 +59,8 @@ if {![info exists ::env(NEXT_FIT_QUADRA)] || $::env(NEXT_FIT_QUADRA) ne "0"} {
 	set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION OFF
 	set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
 	set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu"
+	set_instance_assignment -name OPTIMIZATION_TECHNIQUE SPEED -to "ascal:ascal"
+	set_instance_assignment -name OPTIMIZATION_TECHNIQUE SPEED -to "osd:hdmi_osd"
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_dsp56001:dsp"
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_scsi:scsi"
 	set_instance_assignment -name AUTO_RESOURCE_SHARING ON -to "emu:emu|next_system:system|next_mo:mo"
@@ -83,7 +85,7 @@ if {![info exists ::env(NEXT_FIT_QUADRA)] || $::env(NEXT_FIT_QUADRA) ne "0"} {
 	if {[info exists ::env(NEXT_SEED)]} {
 		set_global_assignment -name SEED $::env(NEXT_SEED)
 	} else {
-		set_global_assignment -name SEED 4
+		set_global_assignment -name SEED 8
 	}
 }
 }
