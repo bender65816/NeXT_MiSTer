@@ -459,7 +459,7 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL pal2_mem : arr_uv24(0 TO 255);
 	ATTRIBUTE ramstyle of pal1_mem : signal is "no_rw_check";
 	ATTRIBUTE ramstyle of pal2_mem : signal is "no_rw_check";
-	SIGNAL o_htotal,o_hsstart,o_hsend : uint12;
+	SIGNAL o_htotal,o_htotal_m1,o_hsstart,o_hsend : uint12;
 	SIGNAL o_hmin,o_hmax,o_hdisp,o_v_hmin_adj : uint12;
 	SIGNAL o_hsize,o_vsize : uint12;
 	SIGNAL o_vtotal,o_vsstart,o_vsend : uint12;
@@ -2774,9 +2774,15 @@ BEGIN
 	BEGIN
 		IF rising_edge(o_clk) THEN
 
+			IF o_htotal > 0 THEN
+				o_htotal_m1 <= o_htotal - 1;
+			ELSE
+				o_htotal_m1 <= 0;
+			END IF;
+
 			IF o_ce='1' THEN
 				-- Output pixels count
-				IF o_hcpt+1<o_htotal THEN
+				IF o_hcpt<o_htotal_m1 THEN
 					o_hcpt<=(o_hcpt+1) MOD 4096;
 				ELSE
 					o_hcpt<=0;
