@@ -111,8 +111,10 @@ wire [7:0] csr_or = (be[1] ? wdata[15:8] : 8'h00) | (be[0] ? wdata[7:0] : 8'h00)
 //----------------------------------------------------------------------------
 localparam E_IDLE = 2'd0, E_RD = 2'd1, E_ACK = 2'd2;
 reg  [1:0] est;
+reg        prn_cancel;
 
 wire dma_out = lp0[7];                 // LP_DMA_OUT_EN
+wire csr_rst = sel_csr && we && !addr[1] && csr_or[4];
 
 task automatic dma_bus_exception;
 	begin
@@ -131,6 +133,7 @@ always @(posedge clk) begin
 		d_next <= 0; d_limit <= 0; d_start <= 0; d_stop <= 0;
 		est <= E_IDLE;
 		m_req <= 0;
+		prn_cancel <= 0;
 	end
 	else begin
 		//----------------------------------------------------------------
@@ -161,19 +164,26 @@ always @(posedge clk) begin
 		// INITBUF / CLRCOMPLETE, as DMA_CSR_Write.  A misaligned or short
 		// window is a bus exception, matching the other channels.
 		//----------------------------------------------------------------
-		if (sel_csr & we & !addr[1]) begin
+		if (sel_csr & we & !addr[1]) begin : prn_csr_wr
+			reg set_busexc;
+			set_busexc = 0;
 			if (csr_or != 0) begin
-				if (csr_or[4]) d_csr <= d_csr & ~8'b00011011;      // RESET
-				if (csr_or[5]) begin                                // INITBUF
-					d_csr[3] <= 0;
+				if (csr_or[4]) begin                                // RESET
+					d_csr <= d_csr & ~8'b00011011;
+					lp0[6] <= 0;
+					if (m_req && !m_ack && !m_err) prn_cancel <= 1'b1;
+					else est <= E_IDLE;
 				end
 				if (csr_or[1]) d_csr[1] <= 1;                       // SETSUPDATE
 				if (csr_or[0]) begin                                // SETENABLE
-					if (d_next[1:0] != 0 || d_limit[1:0] != 0)
+					if (d_next[1:0] != 0 || d_limit[1:0] != 0) begin
 						dma_bus_exception;
+						set_busexc = 1;
+					end
 					else d_csr[0] <= 1;
 				end
-				if (csr_or[3]) d_csr[3] <= 0;                       // CLRCOMPLETE
+				if (csr_or[3] && !set_busexc && !(csr_or[1] && !d_csr[0] && !csr_or[0]))
+					d_csr[3] <= 0;                                  // CLRCOMPLETE
 			end
 		end
 
@@ -211,14 +221,18 @@ always @(posedge clk) begin
 		//----------------------------------------------------------------
 		case (est)
 			E_IDLE: begin
-				if (dma_out && d_csr[0] && d_next < d_limit) begin
+				if (dma_out && d_csr[0] && !csr_rst && d_next < d_limit) begin
 					lp0[6] <= 1;              // LP_DMA_OUT_REQ while running
 					est <= E_RD;
 				end
 			end
 
 			E_RD: begin
-				if (d_next >= d_limit) begin
+				if (!dma_out || !d_csr[0] || csr_rst) begin
+					lp0[6] <= 0;
+					est <= E_IDLE;
+				end
+				else if (d_next >= d_limit) begin
 					// buffer drained: dma_interrupt(CHANNEL_PRINTER)
 					d_csr[3] <= 1;            // COMPLETE
 					lp0[6] <= 0;
@@ -232,18 +246,27 @@ always @(posedge clk) begin
 				end
 				else begin
 					m_req <= 1;
+					prn_cancel <= 0;
 					est   <= E_ACK;
 				end
 			end
 
-			E_ACK: if (m_err) begin
-				dma_bus_exception;
-			end
-			else if (m_ack) begin
+			E_ACK: if (m_ack || m_err) begin
 				m_req <= 0;
-				// the raster word m_dout is streamed to the printer (consumed)
-				d_next <= (d_next | 32'd3) + 32'd1;   // whole words
-				est <= E_RD;
+				prn_cancel <= 0;
+				if (prn_cancel || csr_rst) begin
+					lp0[6] <= 0;
+					est <= E_IDLE;
+				end
+				else if (m_err) begin
+					lp0[6] <= 0;
+					dma_bus_exception;
+				end
+				else begin
+					// the raster word m_dout is streamed to the printer (consumed)
+					d_next <= (d_next | 32'd3) + 32'd1;   // whole words
+					est <= E_RD;
+				end
 			end
 
 			default: est <= E_IDLE;

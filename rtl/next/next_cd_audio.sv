@@ -94,13 +94,14 @@ reg [31:0] pad_gen, gen_r;
 reg [23:0] hold;
 reg        flush;
 reg        flush_half;
+reg        cd_discard;
 
 always @(posedge clk) begin
 	if (rst) begin
 		fst <= F_IDLE; fr_cap <= 0; fr_valid <= 2'b00; fr_half_w <= 0;
 		io_rd <= 0; ch_req <= 0; ch_act <= 0;
 		ast <= 8'd5; gen_r <= 0; pad_ast <= 8'd5; pad_have <= 0; pad_gen <= 0;
-		hold <= 0; flush <= 0; flush_half <= 0;
+		hold <= 0; flush <= 0; flush_half <= 0; cd_discard <= 0;
 	end else begin
 		flush <= 1'b0;
 		if (hold != 0) hold <= hold - 1'b1;
@@ -124,19 +125,21 @@ always @(posedge clk) begin
 		F_IDLE: begin
 			fr_cap <= 1'b0;
 			ch_req <= 1'b0;
+			cd_discard <= 1'b0;
 			if (playing && mounted && !(&fr_valid) && hold == 0) begin
 				fr_half_w <= fr_valid[0] ? 1'b1 : 1'b0;
 				fst <= F_REQ;
 			end
 		end
 		F_REQ:
-			if (!playing || !mounted) begin ch_req <= 1'b0; fst <= F_IDLE; end
+			if (!playing || !mounted || stop_stb) begin ch_req <= 1'b0; fst <= F_IDLE; end
 			else if (scsi_busy) ch_req <= 1'b0;
 			else if (!ch_req) ch_req <= 1'b1;   // announce, then start a clock later
 			else begin
 				io_rd  <= 1'b1;
 				ch_act <= 1'b1;
 				fr_cap <= 1'b1;
+				cd_discard <= 1'b0;
 				fst <= F_WAIT;
 			end
 		F_WAIT: begin
@@ -144,17 +147,20 @@ always @(posedge clk) begin
 			if (ack_fall && ch_act) begin
 				ch_act <= 1'b0; ch_req <= 1'b0;
 				fr_cap <= 1'b0;
-				ast <= pad_ast;
-				if (pad_have) begin
-					if (pad_gen != gen_r) begin
-						gen_r      <= pad_gen;
-						fr_valid   <= fr_half_w ? 2'b10 : 2'b01;
-						flush      <= 1'b1;
-						flush_half <= fr_half_w;
+				if (!cd_discard && !stop_stb && mounted) begin
+					ast <= pad_ast;
+					if (pad_have) begin
+						if (pad_gen != gen_r) begin
+							gen_r      <= pad_gen;
+							fr_valid   <= fr_half_w ? 2'b10 : 2'b01;
+							flush      <= 1'b1;
+							flush_half <= fr_half_w;
+						end
+						else fr_valid[fr_half_w] <= 1'b1;
 					end
-					else fr_valid[fr_half_w] <= 1'b1;
+					else hold <= HOLD_CLKS;
 				end
-				else hold <= HOLD_CLKS;
+				cd_discard <= 1'b0;
 				fst <= F_IDLE;
 			end
 		end
@@ -167,10 +173,15 @@ always @(posedge clk) begin
 			ast <= 8'd0;
 			hold <= 0;
 			fr_valid <= 2'b00;
+			cd_discard <= 1'b0;
 			flush <= 1'b1; flush_half <= 1'b0;
 		end
 
 		if (stop_stb || !mounted) begin
+			if (fst == F_WAIT) begin
+				fr_cap <= 1'b0;
+				cd_discard <= 1'b1;
+			end
 			if (ast != 8'd5 || (|fr_valid)) begin
 				ast <= 8'd5; fr_valid <= 2'b00;
 				flush <= 1'b1; flush_half <= 1'b0;

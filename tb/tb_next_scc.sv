@@ -634,6 +634,54 @@ initial begin
 	check((v & 8'h10) == 8'h00 && v2 == 8'h07,
 	      "Z8530 8O1 TX parity: 0x07 (odd popcount) passes odd parity check");
 
+	// 10. 2.0 MHz ESCLK on TRxC x64 with default 3.6864 MHz PCLK (no Nyquist alias)
+	//     and unconditional TxIP latch when WR1[1]=0 at tx_byte_grab
+	ext_cross = 0;
+	wr_reg(2'd1, 8'h09, 8'hc0);
+	repeat (20) @(posedge clk);
+	wr_clk8(8'h03);             // 2.0 MHz ESCLK on TRxCA, PCLK = 3.6864 MHz
+	wr_reg(2'd1, 8'h04, 8'hc4); // x64 clock mode, 8N1 (2.0 MHz / 64 = 31,250 baud)
+	wr_reg(2'd1, 8'h0b, 8'h28); // RX & TX clock = TRxC pin
+	wr_reg(2'd1, 8'h0e, 8'h10); // local loopback, BRG off
+	wr_reg(2'd1, 8'h03, 8'hc1);
+	wr_reg(2'd1, 8'h05, 8'hea);
+	wr_reg(2'd1, 8'h01, 8'h00); // TxIE=0 during byte grab
+	wr_reg(2'd1, 8'h09, 8'h08); // MIE=1
+	rd8(2'd1, v);
+	check((v & 8'h40) != 8'h00, "Z8530 RR0[6] Tx Underrun/EOM set to 1 in async mode");
+	wr8(2'd3, 8'h93);
+	midi_clks = 0; v = 0;
+	while (midi_clks < 20000 && ((v & 8'h01) == 8'h00)) begin
+		repeat (12) @(posedge clk);
+		rd8(2'd1, v);
+		midi_clks = midi_clks + 14;
+	end
+	rd8(2'd3, v2);
+	check((v & 8'h01) != 0 && v2 == 8'h93 && midi_clks >= 8200 && midi_clks <= 9800,
+	      "2.0 MHz ESCLK TRxC x64 external MIDI mode frames 0x93 at exact 31,250 baud");
+	check(!int_scc, "TxIP stays masked while WR1[1]=0");
+	wr_reg(2'd1, 8'h01, 8'h02); // enable TxIE after tx_byte_grab already occurred
+	repeat (4) @(posedge clk);
+	rd_reg(2'd1, 8'h03, v);
+	check(int_scc && (v & 8'h10) != 8'h00,
+	      "enabling WR1[1] exposes TxIP latched during earlier unenabled tx_byte_grab");
+	wr8(2'd1, 8'h28);           // Reset Tx Int Pending
+
+	// CHANNEL_SCC DMA_INITBUF & stopped SETSUPDATE|CLRCOMPLETE race checks
+	wr_dma_csr(32'h00100000);
+	wr_dma_ptr(2'd0, 32'h3C000000);
+	wr_dma_ptr(2'd1, 32'h3C000004);
+	wr_reg(2'd1, 8'h01, 8'hC0);
+	wr_dma_csr(32'h00010000);
+	repeat (30) @(posedge clk);
+	wr_dma_csr(32'h00200000);   // DMA_INITBUF must not clear COMPLETE
+	wr_dma_csr(32'h000A0000);   // SETSUPDATE|CLRCOMPLETE on stopped channel must retain COMPLETE
+	rd_dma_csr(csr_v);
+	check(int_scc_dma && (csr_v & 8'h0B) == 8'h0A,
+	      "CHANNEL_SCC INITBUF & stopped SETSUPDATE|CLRCOMPLETE preserve CSR_COMPLETE");
+	wr_reg(2'd1, 8'h01, 8'h00);
+	wr_dma_csr(32'h00100000);
+
 	if (errors == 0) $display("ALL PASS");
 	else             $display("%0d FAILURES", errors);
 	$finish;

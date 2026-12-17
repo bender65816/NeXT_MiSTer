@@ -1314,7 +1314,7 @@ always @(posedge clk) begin
 		buf_pos <= 0; buf_limit <= 0; buf_disk <= 0;
 		fill_idx <= 0;
 		win_lba <= 0; win_alloc <= 0; win_len <= 0; win_act <= 0;
-		sd_abort_wait <= 0;
+		sd_abort_wait <= sd_ack_in;
 		msel <= 0; fwd_ret <= FWD_IDLE; cd_fwd_stb <= 0; cd_rst_stb <= 0;
 		cd_play_dirty <= 0; cd_rst_io <= 0;
 		do_sink <= 0; fmt_hdr <= 0; msel_chk <= 0; msel_ten <= 0;
@@ -1492,12 +1492,19 @@ always @(posedge clk) begin
 			xst <= X_POSTCMD;
 			case (cdb0)
 				8'h12: begin                 // INQUIRY (lun independent)
-					win_lba <= WIN_RESP | {8'd0, 1'b0, t_unit, 20'd0} |
-					           ((cmd_lun != 3'd0) ? 32'h0008_0000 : 32'd0) | 32'h1200;
-					win_alloc <= {2'd0, cdb4};
-					buf_disk <= 0;
-					set_sense_noinfo(SC_NO_ERROR);
-					xst <= X_WIN_GO;
+					if (cdb1[0] || cdb2 != 8'h00) begin
+						t_status <= STAT_CHECK_COND;
+						set_sense_noinfo(SC_INVALID_CDB);
+						phase <= PHASE_ST;
+					end
+					else begin
+						win_lba <= WIN_RESP | {8'd0, 1'b0, t_unit, 20'd0} |
+						           ((cmd_lun != 3'd0) ? 32'h0008_0000 : 32'd0) | 32'h1200;
+						win_alloc <= {2'd0, cdb4};
+						buf_disk <= 0;
+						set_sense_noinfo(SC_NO_ERROR);
+						xst <= X_WIN_GO;
+					end
 				end
 				8'h03: begin                 // REQUEST SENSE (lun independent)
 					buf_limit <= (cdb4 == 0) ? 10'd4 :
@@ -1880,7 +1887,7 @@ always @(posedge clk) begin
 
 		// fetch a response block from the HPS window into the buffer
 		X_WIN_GO: begin
-			if (sd_ack) begin
+			if (sd_ack && win_act) begin
 				sd_rd <= 0;
 				sd_read_owned <= 1;
 				xst <= X_WIN_ACK;
@@ -1929,7 +1936,7 @@ always @(posedge clk) begin
 		end
 
 		X_CMD_GO: begin
-			if (sd_ack) begin
+			if (sd_ack && win_act) begin
 				sd_wr <= 0;
 				xst <= X_CMD_ACK;
 			end
@@ -1997,7 +2004,7 @@ always @(posedge clk) begin
 		end
 
 		X_SD_RD_GO: begin
-			if (sd_ack) begin
+			if (sd_ack && sd_rd) begin
 				sd_rd <= 0;
 				sd_read_owned <= 1;
 				xst <= X_SD_RD_ACK;
@@ -2036,7 +2043,7 @@ always @(posedge clk) begin
 		end
 
 		X_SD_WR_GO: begin
-			if (sd_ack) begin
+			if (sd_ack && sd_wr) begin
 				sd_wr <= 0;
 				xst <= X_SD_WR_ACK;
 			end
@@ -2271,11 +2278,22 @@ always @(posedge clk) begin
 					                                      : flush_ret_xst;
 				end
 				else if (dma_irq_resume == 2'd1 && dma_buf_size <= 4) begin
-					if (d_next + 32'd4 >= d_limit) do_dma_hit_limit = 1;
-					dma_irq_resume <= 0;
-					xst <= X_IDLE;
+					if (d_next + 32'd4 >= d_limit) begin
+						do_dma_hit_limit = 1;
+						dma_flush_count <= 0;
+						dma_irq_resume <= 0;
+						xst <= X_IDLE;
+					end
+					else if (dma_flush_count != 0) begin
+						dma_irq_resume <= 0;
+						xst <= X_DI_WR;
+					end
+					else begin
+						dma_irq_resume <= 0;
+						xst <= X_IDLE;
+					end
 				end
-				else xst <= (dma_buf_size > 4) ? X_DI_WR : X_DI_CHK;
+				else xst <= (dma_buf_size > 4 || dma_flush_count != 0) ? X_DI_WR : X_DI_CHK;
 			end
 		end
 
@@ -2526,7 +2544,7 @@ always @(posedge clk) begin
 		X_TI_OUT: begin
 			if (cpu_fifo_access || (mode_dma && gap_us != 0)) ;
 			else if (phase != ti_phase || (mode_dma && counter == 0) ||
-			         (!mode_dma && fifoflags == 0)) begin
+			         ((!mode_dma || (sel_dma && !dma_control[4])) && fifoflags == 0)) begin
 				intstatus <= sel_dma ? (INTR_BS | INTR_FC) : INTR_BS;
 				if (sel_dma) begin
 					command0 <= 0;

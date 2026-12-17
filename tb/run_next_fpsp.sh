@@ -61,7 +61,7 @@ if [ -n "${LIBSYS:-}" ]; then
     python3 next_libsys_fixture.py "$LIBSYS" "$WORK"
     "${VASM:-/opt/amiga/bin/vasmm68k_mot}" -m68040 -Fbin -no-opt -quiet \
         -o "$WORK/sscanf.bin" next_sscanf.s
-    python3 ../rtl/AP68040/tb/bin2hex.py "$WORK/sscanf.bin" "$WORK/sscanf.hex"
+    python3 ../rtl/ap68040/tb/bin2hex.py "$WORK/sscanf.bin" "$WORK/sscanf.hex"
     for latency in 0 3; do
         for fill in 0000 a55a; do
             echo "== Improv libc sscanf rev=$revision, latency $latency, fill $fill =="

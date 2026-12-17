@@ -995,15 +995,20 @@ always @(posedge clk) begin
 		end
 
 		// DMA CSR command (OR of byte lanes, like DMA_CSR_Write)
-		if (sel_csr & we & !addr[1] & (csr_or != 0)) begin
+		if (sel_csr & we & !addr[1] & (csr_or != 0)) begin : mo_csr_wr
+			reg set_busexc;
+			set_busexc = 0;
 			if (csr_or[4]) d_csr <= d_csr & ~8'b00011011;   // RESET (clears BUSEXC)
 			if (csr_or[1]) d_csr[1] <= 1;                   // SETSUPDATE
 			if (csr_or[0]) begin                            // SETENABLE
-				if (d_next[1:0] != 0 || d_limit[3:0] != 0)
+				if (d_next[1:0] != 0 || d_limit[3:0] != 0) begin
 					dma_bus_exception;
+					set_busexc = 1;
+				end
 				else d_csr[0] <= 1;
 			end
-			if (csr_or[3]) d_csr[3] <= 0;                   // CLRCOMPLETE
+			if (csr_or[3] && !set_busexc && !(csr_or[1] && !d_csr[0] && !csr_or[0]))
+				d_csr[3] <= 0;                              // CLRCOMPLETE
 		end
 
 		if (sel_ptr & we) begin
